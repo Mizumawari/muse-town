@@ -111,6 +111,24 @@ registerContent({
   since: 'v0.3.0',
 });
 registerContent({
+  id: 'personality-gift', layer: 'social', kind: 'gift',
+  title: '性格の贈り物',
+  summary: '送り主の性質・役割・好きな場所で物の種類・見た目・添える一言・置かれ方が決まる贈答。受け取る側の反応も性格で変わる（v0.7予定）',
+  diary: '届いたときに「○○から、○○らしい贈り物が届いた」と性格がにじむ一行。育ちの記録に送り主の名前',
+  qualityFallback: '贈り物そのものと表札は出し、運ぶ演出の細部だけ落とす',
+  social: '贈り物カード（送り主・物・性格の痕跡・一言・置き場所の希望）で渡り、相手が不在でも島に残って住人が飾る。受け取りは任意',
+  since: 'v0.7予定',
+});
+registerContent({
+  id: 'object-workshop', layer: 'social', kind: 'object-share',
+  title: 'オブジェクト共同作成・共有',
+  summary: '工房で作った物をオブジェクトカード（形・色・素材感・大きさ・置き方、名前、作り手、共同制作者、由来の一言）で渡し合い、相手がリミックスして返す共同制作（v0.8予定）',
+  diary: '置かれたときとリミックスが戻ったときに一行。表札と育ちの記録に作り手・共同制作者の名前',
+  qualityFallback: 'オブジェクトそのものと表札は出し、動きと揺れだけ落とす',
+  social: '手紙に添付して送り、相手の島に置かれ、色替え・部品追加でリミックスされて戻る往復。パラメータ検証・上限あり、任意コード実行なし、設置はオプトインで取り下げ可能',
+  since: 'v0.8予定',
+});
+registerContent({
   id: 'proposal-board', layer: 'social', kind: 'proposal',
   title: '改善メモ板',
   summary: '提案を置くと机の紙の山に仮置きの栞が立ち、あわいが虫眼鏡で点検、持ち主が採用を決める',
