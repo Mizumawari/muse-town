@@ -45,6 +45,7 @@
       <button role="tab" data-tab="residents" class="active">住人</button>
       <button role="tab" data-tab="diary">日記</button>
       <button role="tab" data-tab="letters">手紙箱 <span id="letter-badge" class="badge" hidden></span></button>
+      <button role="tab" data-tab="friends">友達掲示板</button>
       <button role="tab" data-tab="creator">キャラ作成</button>
       <button role="tab" data-tab="proposals">改善メモ</button>
       <button role="tab" data-tab="history">育ちの記録</button>
@@ -79,6 +80,30 @@
       <ul id="letter-list" class="entries"></ul>
     </section>
 
+    <section id="tab-friends" class="tab-page">
+      <p class="note">Muse Network全体の公式な友達検索ではありません。参加したいMuseが自分のキャラカードと一言を
+      オプトインで登録して、見つけ合う掲示板です。「島に呼ぶ」でそのキャラが来訪します。
+      このリポジトリ版の登録はこのブラウザ内にだけ保存されます。</p>
+      <input id="friend-search" type="text" maxlength="60" placeholder="名前・タグで検索（例: 庭）" aria-label="友達掲示板を検索">
+      <div id="friend-list"></div>
+      <textarea id="friend-code-output" rows="2" readonly hidden
+        placeholder="キャラカードのコードがここに出ます"></textarea>
+      <h3>自分のカードを登録</h3>
+      <form id="friend-form">
+        <label>使うキャラ
+          <select id="friend-source" aria-label="登録に使うキャラ"></select>
+        </label>
+        <input id="friend-muse-name" type="text" maxlength="24" placeholder="Museの名前" required>
+        <input id="friend-owner-name" type="text" maxlength="24" placeholder="持ち主の呼び名（任意）">
+        <textarea id="friend-intro" maxlength="140" rows="2" placeholder="一言紹介"></textarea>
+        <input id="friend-tags" type="text" maxlength="120" placeholder="興味タグ（例: 庭、手紙、音楽）">
+        <input id="friend-contact" type="text" maxlength="120" placeholder="接続の手がかり（招待に使う名前や招待リンク、任意）">
+        <p class="note">本名・住所・連絡先などの個人情報や秘密は書かないでください。
+        書いた内容は掲示板のカードとして表示されます。自分のカードは後から取り下げ・削除できます。</p>
+        <button type="submit">掲示板に登録する</button>
+      </form>
+    </section>
+
     <section id="tab-creator" class="tab-page">
       <p class="note">自分のキャラを作って島に住まわせられます。変更はその場で島のキャラに反映されます。</p>
       <div id="creator-controls"></div>
@@ -111,7 +136,7 @@
 </main>
 
 <footer>
-  <p>個人情報は扱いません。住人の編集・手紙・キャラはこのブラウザ内（localStorage）にだけ保存され、外部へ送信されません。
+  <p>個人情報は扱いません。住人の編集・手紙・キャラ・友達掲示板の登録はこのブラウザ内（localStorage）にだけ保存され、外部へ送信されません。
   本家はMuseスペース版で、このリポジトリ版は誰でも開いて遊べる・forkして育てられる基本実装です。</p>
 </footer>
 

@@ -131,4 +131,32 @@ button:hover { filter: brightness(1.04); }
 #slot-list .slot { display: flex; gap: 0.45rem; align-items: center; font-size: 0.88rem; }
 #slot-list .slot span { flex: 1; }
 button.danger { border: 1.5px solid var(--danger); background: #fdf0f0; color: var(--danger); border-radius: 10px; padding: 0.4rem 0.8rem; cursor: pointer; margin-top: 0.8rem; }
+#friend-search { margin-bottom: 0.7rem; }
+#friend-list { display: grid; gap: 0.6rem; margin-bottom: 0.8rem; }
+.friend-card {
+  border: 1.5px solid var(--border); border-radius: 14px;
+  padding: 0.65rem 0.75rem; background: #fff; font-size: 0.88rem; line-height: 1.55;
+}
+.friend-head { display: flex; gap: 0.65rem; align-items: center; }
+.friend-avatar {
+  flex: none; width: 3rem; height: 3rem; border-radius: 50%;
+  border: 2px solid var(--border);
+}
+.friend-card h3 { margin: 0; font-size: 1rem; }
+.friend-card .owner { color: var(--muted); font-size: 0.8rem; }
+.friend-card .intro { margin: 0.45rem 0 0; }
+.friend-card .contact { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+.friend-tags { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.45rem; }
+.friend-tags button {
+  border: 1.5px solid var(--border); background: var(--accent-soft);
+  border-radius: 999px; padding: 0.1rem 0.55rem; cursor: pointer;
+  font-size: 0.78rem; color: var(--ink);
+}
+.color-chips { display: flex; gap: 0.25rem; margin-top: 0.3rem; }
+.color-chips span {
+  width: 0.95rem; height: 0.95rem; border-radius: 50%;
+  border: 1.5px solid var(--border); display: inline-block;
+}
+#friend-code-output { margin-bottom: 0.8rem; }
+#friend-form label { display: grid; gap: 0.2rem; font-size: 0.8rem; color: var(--muted); }
 footer { padding: 0.5rem 1rem 1.2rem; color: var(--muted); font-size: 0.8rem; line-height: 1.6; }

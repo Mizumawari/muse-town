@@ -2,6 +2,7 @@
 // 日常アニメーションはクライアント側だけで回す（定期更新・外部送信なし）。
 import * as THREE from 'three';
 import * as room from './room.js';
+import * as friends from './friends.js';
 import {
   OPTIONS, RESIDENT_LOOKS, buildCharacter, makeMaterial, sanitizeParams,
   randomParams, encodeCard, decodeCard, loadPlayer, savePlayer, loadSlots, saveSlot,
@@ -977,6 +978,162 @@ $('#card-import-form').addEventListener('submit', (e) => {
   room.addDiary(`${params.name}が島に来訪した。`);
 });
 
+// 友達掲示板（オプトイン登録。公式な友達検索ではない）
+function inviteFriendToIsland(card) {
+  const code = friends.cardCode(card);
+  let guest = room.getState().guests.find((g) => encodeCard(g.params) === code);
+  if (!guest) {
+    guest = room.addGuest(card.params);
+    room.addDiary(`${card.museName}が友達掲示板から島に来訪した。`);
+  }
+  if (renderer) {
+    const actor = spawnGuest(guest);
+    say(actor, card.params.phrase || card.intro || `${card.museName}です、よろしくね`, 6);
+  }
+}
+
+function renderFriendList() {
+  const list = $('#friend-list');
+  list.innerHTML = '';
+  const cards = friends.searchCards($('#friend-search').value);
+  if (!cards.length) {
+    list.append(el('p', 'note', '見つかりませんでした。検索語を変えてみてください。'));
+    return;
+  }
+  for (const card of cards) {
+    const p = card.params;
+    const node = el('div', 'friend-card');
+    const head = el('div', 'friend-head');
+    const avatar = el('div', 'friend-avatar');
+    avatar.title = `${card.museName}の見た目プレビュー`;
+    avatar.style.background =
+      `linear-gradient(to bottom, ${p.hairColor} 0 34%, ${p.skin} 34% 68%, ${p.outfitColor} 68% 100%)`;
+    const titleWrap = el('div');
+    titleWrap.append(el('h3', null, card.museName));
+    const sub = [card.ownerName ? `持ち主: ${card.ownerName}` : '', card.mine ? '自分の登録' : '']
+      .filter(Boolean).join(' ／ ');
+    if (sub) titleWrap.append(el('div', 'owner', sub));
+    const chips = el('div', 'color-chips');
+    for (const [color, label] of [[p.hairColor, '髪色'], [p.hairTip, '毛先'], [p.outfitColor, '服の色']]) {
+      const chip = el('span');
+      chip.style.background = color;
+      chip.title = label;
+      chips.append(chip);
+    }
+    titleWrap.append(chips);
+    head.append(avatar, titleWrap);
+    node.append(head);
+    if (card.intro) node.append(el('p', 'intro', card.intro));
+    if (card.tags.length) {
+      const tags = el('div', 'friend-tags');
+      for (const tag of card.tags) {
+        const btn = el('button', null, `#${tag}`);
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          $('#friend-search').value = tag;
+          renderFriendList();
+        });
+        tags.append(btn);
+      }
+      node.append(tags);
+    }
+    if (card.contact) {
+      const contact = el('p', 'contact', '接続の手がかり: ');
+      if (/^https:\/\//.test(card.contact)) {
+        const link = el('a', null, card.contact);
+        link.href = card.contact;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        contact.append(link);
+      } else {
+        contact.append(document.createTextNode(card.contact));
+      }
+      node.append(contact);
+    }
+    const actions = el('div', 'entry-actions');
+    const inviteBtn = el('button', null, '島に呼ぶ');
+    inviteBtn.addEventListener('click', () => inviteFriendToIsland(card));
+    const copyBtn = el('button', null, 'キャラカードをコピー');
+    copyBtn.addEventListener('click', () => {
+      const code = friends.cardCode(card);
+      const out = $('#friend-code-output');
+      out.hidden = false;
+      out.value = code;
+      out.select();
+      if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
+      copyBtn.textContent = 'コピーしました';
+      setTimeout(() => { copyBtn.textContent = 'キャラカードをコピー'; }, 1600);
+    });
+    actions.append(inviteBtn, copyBtn);
+    if (card.mine) {
+      const removeBtn = el('button', null, '取り下げる');
+      removeBtn.addEventListener('click', () => {
+        if (confirm(`「${card.museName}」のカードを掲示板から取り下げますか？`)) {
+          friends.removeCard(card.id);
+        }
+      });
+      actions.append(removeBtn);
+    }
+    node.append(actions);
+    list.append(node);
+  }
+}
+
+function renderFriendFormOptions() {
+  const sel = $('#friend-source');
+  if (document.activeElement === sel) return; // 選択中は描き直さない
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const current = el('option', null, `いまの自分のキャラ（${playerParams.name}）`);
+  current.value = 'player';
+  sel.append(current);
+  loadSlots().forEach((slot, i) => {
+    if (!slot) return;
+    const opt = el('option', null, `スロット${i + 1}: ${slot.name}`);
+    opt.value = `slot-${i}`;
+    sel.append(opt);
+  });
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  const nameInput = $('#friend-muse-name');
+  if (!nameInput.value) nameInput.placeholder = `Museの名前（例: ${playerParams.name}）`;
+}
+
+function renderFriends() {
+  renderFriendList();
+  renderFriendFormOptions();
+}
+
+$('#friend-search').addEventListener('input', renderFriendList);
+$('#friend-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const source = $('#friend-source').value;
+  const params = source.startsWith('slot-')
+    ? loadSlots()[Number(source.slice(5))]
+    : playerParams;
+  if (!params) {
+    alert('登録に使うキャラが見つかりませんでした。キャラ作成タブで作ってください。');
+    return;
+  }
+  const card = friends.addCard({
+    museName: $('#friend-muse-name').value || params.name,
+    ownerName: $('#friend-owner-name').value,
+    intro: $('#friend-intro').value,
+    tags: $('#friend-tags').value,
+    contact: $('#friend-contact').value,
+    params,
+  });
+  if (!card) {
+    alert('登録できませんでした。Museの名前を入れてください。');
+    return;
+  }
+  $('#friend-intro').value = '';
+  $('#friend-tags').value = '';
+  $('#friend-contact').value = '';
+  $('#friend-search').value = '';
+  room.addDiary(`${card.museName}が友達掲示板に登録した。`);
+});
+friends.subscribe(renderFriends);
+
 // キャラ作成
 const CREATOR_FIELDS = [
   ['name', '名前', 'text'],
@@ -1058,6 +1215,7 @@ function renderSlots() {
     }
     list.append(row);
   });
+  renderFriendFormOptions(); // 掲示板の登録フォームの選択肢も合わせる
 }
 $('#creator-random').addEventListener('click', () => {
   playerParams = { ...randomParams(), name: playerParams.name };
@@ -1117,8 +1275,9 @@ function renderHistory() {
   }
 }
 $('#reset-all').addEventListener('click', () => {
-  if (!confirm('このブラウザに保存した住人の編集・手紙・日記などを消して、作例に戻しますか？')) return;
+  if (!confirm('このブラウザに保存した住人の編集・手紙・日記・友達掲示板の登録などを消して、作例に戻しますか？')) return;
   room.resetAll();
+  friends.resetFriends();
   buildPot();
 });
 
@@ -1142,6 +1301,7 @@ function renderAll() {
   renderResidents();
   renderDiary();
   renderLetters();
+  renderFriends();
   renderProposals();
   renderHistory();
 }
