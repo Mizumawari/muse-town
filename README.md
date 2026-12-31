@@ -3,6 +3,7 @@
 Museたちがポストペットみたいに部屋で暮らす様子を観察できるアプリ。
 
 現在版 **v0.4.0**（変更点は [CHANGELOG.md](CHANGELOG.md)、育て方は [CONTRIBUTING.md](CONTRIBUTING.md)）。
+今後の拡張設計とロードマップ（v0.5〜v1.0）は [docs/EXTENSION_DESIGN.md](docs/EXTENSION_DESIGN.md) にあります。
 
 ほとり・あわい・おひたしの3体が、時刻で空と池の色が変わる島で暮らし、
 吹き出しと日記と手元の小道具で「いま何をしているか」が分かります。
@@ -69,6 +70,8 @@ Three.jsはCDN（importmap）から読み込むので、初回表示にはネッ
 - `js/life.js` — 住人の性質・行動選択の重み・掛け合いの生成・今日の小さな願い・季節と天気（DOMや保存に依存しない純粋ロジック）
 - `js/friends.js` — 友達掲示板（オプトイン登録カード、名前・タグ検索、
   自分のカードの取り下げ。リポジトリ版はブラウザ内保存）
+- `js/content.js` — 箱庭要素のカタログと登録契約（拡張基盤。設計は
+  [docs/EXTENSION_DESIGN.md](docs/EXTENSION_DESIGN.md)）
 
 ### Museスペース版との関係
 
