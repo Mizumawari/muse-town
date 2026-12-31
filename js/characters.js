@@ -321,7 +321,20 @@ function buildModeProps(THREE, armR, body, accentHex) {
   book.visible = false;
   body.add(book);
 
-  return { envelope, teacup, magnifier, book };
+  // じょうろ（花壇の水やり）
+  const wateringCan = new THREE.Group();
+  wateringCan.position.set(0.02, -0.33, 0.14);
+  wateringCan.rotation.set(0, 0.2, 0);
+  const canMat = makeMaterial(THREE, '#7fb8d8');
+  wateringCan.add(mesh(THREE, new THREE.CylinderGeometry(0.075, 0.085, 0.13, 14), canMat));
+  const spout = mesh(THREE, new THREE.CylinderGeometry(0.012, 0.018, 0.17, 8), canMat, 0, 0.02, 0.11);
+  spout.rotation.x = 1.0;
+  wateringCan.add(spout);
+  wateringCan.add(mesh(THREE, new THREE.TorusGeometry(0.05, 0.01, 6, 14, Math.PI), canMat, 0, 0.07, -0.02));
+  wateringCan.visible = false;
+  armR.add(wateringCan);
+
+  return { envelope, teacup, magnifier, book, wateringCan };
 }
 
 // パラメータからちびキャラを組み立てる。partsにアニメーション用の参照を入れる。

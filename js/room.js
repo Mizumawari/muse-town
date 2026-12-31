@@ -2,7 +2,15 @@
 // すべてlocalStorage保存で訪問者ごとに分かれる。外部送信はしない。
 // 初期データは一般的な作例のみ（実在リポジトリ名・個人情報は入れない）。
 
+import * as life from './life.js';
+
 const STORAGE_KEY = 'muse-town-room-v1';
+const RECENT_MAX = 12;       // 直近の出来事（掛け合いの話題用）
+const RECENT_WINDOW_MS = 20 * 60 * 1000;
+const WISH_LOG_MAX = 30;
+const BOND_MAX = 60;
+const V040_TITLE = '性質と掛け合いと今日の小さな願い';
+const V040_HISTORY = '持ち主の声から、住人の性質・ちょっとした掛け合い・今日の小さな願いが増えた';
 export const CRAB_MAX = 12; // カニ撒き散らしボタンの上限（おひたしの提案）
 
 export const MODES = [
@@ -26,16 +34,17 @@ export const MODE_LABELS = {
 
 // modeごとの定位置（島の座標）。main.jsの家具配置と対応する。
 export const MODE_SPOTS = {
-  talking: [0.4, 0.6],       // ちゃぶ台
-  researching: [-2.6, -1.4], // 本棚
-  reviewing: [-1.2, 0.8],    // 机
-  mailing: [3.1, 2.2],       // 郵便受け
+  // 立ち位置は障害物の外（v0.4.0 で当たり判定に合わせて調整。nav.js の配置と対応）
+  talking: [0.4, 0.1],       // ちゃぶ台
+  researching: [-2.45, -0.74], // 本棚
+  reviewing: [-1.44, 0.48],  // 机
+  mailing: [2.85, 2.72],     // 郵便受け
   patrolling: null,          // 島を一周（ランダム巡回）
-  auditing: [2.7, -2.0],     // 庭
-  scheduling: [1.8, -1.2],   // カレンダー
-  waiting: [0.4, 1.4],       // ちゃぶ台でお茶
-  resting: [-2.2, 2.0],      // 昼寝マット
-  sleeping: [-2.2, 2.0],     // 昼寝マット
+  auditing: [2.56, -1.33],   // 庭
+  scheduling: [1.69, -1.05], // カレンダー
+  waiting: [0.46, 1.7],      // ちゃぶ台でお茶
+  resting: [-2.2, 2.25],     // 昼寝マット
+  sleeping: [-2.2, 2.25],    // 昼寝マット
   celebrating: [0, 0],
 };
 
@@ -70,6 +79,7 @@ function exampleState() {
       { id: 1, text: '島に引っ越してきた。池のほとりが気持ちいい。', at: now },
       { id: 2, text: 'あわいの提案で、庭に季節の鉢を置いた。', at: now },
       { id: 3, text: 'すれ違うときに挨拶したり、庭にいろんな草花が芽吹くようになった。', at: now },
+      { id: 4, text: 'みんなそれぞれ好きな場所ができた。今日の小さな願いも始まった。', at: now },
     ],
     letters: [
       {
@@ -79,6 +89,13 @@ function exampleState() {
       },
     ],
     proposals: [
+      {
+        id: 4, from: '持ち主', title: V040_TITLE,
+        body: '住人ごとの性質で行き先が決まり、すれ違いで出来事にちなんだ短い掛け合いをし、島に1日1つ小さな願いが出る仕掛け。',
+        status: 'adopted', inspected: true,
+        inspectionNote: 'あわい点検: 数値を出さず、行き先と一言で性質が伝わります🔍',
+        at: now,
+      },
       {
         id: 3, from: 'あわい', title: '寄り合いと多様性の庭',
         body: 'すれ違いで一言かわして自然に持ち場へ戻る動きと、関わり方の種類で庭の草花が増える仕掛け。',
@@ -102,6 +119,7 @@ function exampleState() {
       },
     ],
     history: [
+      { id: 5, text: V040_HISTORY, at: now },
       { id: 4, text: 'あわい・ほとりの手入れで寄り合いと多様性の庭、仮置き点検、手紙のお返事が増えた', at: now },
       { id: 3, text: 'おひたしの提案でカニ撒き散らしボタンが増えた', at: now },
       { id: 2, text: 'あわいの提案で季節の鉢が増えた', at: now },
@@ -109,6 +127,10 @@ function exampleState() {
     ],
     guests: [], // キャラカードで迎えた来訪者 {id, params, living}
     crabs: 0, // カニ撒き散らしボタンで増えたカニの数（おひたしの提案）
+    bonds: {},     // 仲良し（会話の回数。画面には数値を出さない）
+    recent: [],    // 直近の出来事 {type, at}
+    wish: null,    // 今日の小さな願い {date, id, progress, granted}
+    wishLog: [],   // 叶った願い {date, text}
     nextId: 100,
   };
 }
@@ -142,6 +164,32 @@ function normalizeLetter(l, fallbackId) {
     replyTo: Number.isFinite(Number(l?.replyTo)) ? Number(l.replyTo) : null,
     at: typeof l?.at === 'string' ? l.at : new Date().toISOString(),
   };
+}
+
+function normalizeBonds(b) {
+  const out = {};
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return out;
+  for (const [k, v] of Object.entries(b)) {
+    const n = Math.floor(Number(v));
+    if (typeof k === 'string' && k.includes(':') && k.length <= 48 && Number.isFinite(n) && n > 0) {
+      out[k] = Math.min(BOND_MAX, n);
+    }
+  }
+  return out;
+}
+
+function normalizeWish(w) {
+  if (!w || typeof w !== 'object' || !life.wishById(w.id)) return null;
+  return {
+    date: String(w.date || '').slice(0, 10),
+    id: w.id,
+    progress: Math.max(0, Math.floor(Number(w.progress) || 0)),
+    granted: !!w.granted,
+  };
+}
+
+function normalizeTags(tags) {
+  return Array.isArray(tags) ? tags.map((t) => String(t).slice(0, 16)).filter(Boolean).slice(0, 6) : [];
 }
 
 function load() {
@@ -196,6 +244,29 @@ function load() {
         at: new Date().toISOString(),
       });
     }
+    if (!merged.proposals.some((p) => p.title === V040_TITLE)) {
+      merged.proposals.unshift(normalizeProposal({
+        id: merged.nextId++, from: '持ち主', title: V040_TITLE,
+        body: '住人ごとの性質で行き先が決まり、すれ違いで出来事にちなんだ短い掛け合いをし、島に1日1つ小さな願いが出る仕掛け。',
+        status: 'adopted', inspected: true,
+        inspectionNote: 'あわい点検: 数値を出さず、行き先と一言で性質が伝わります🔍',
+      }, merged.nextId));
+    }
+    if (!merged.history.some((h) => h.text === V040_HISTORY)) {
+      merged.history.unshift({ id: merged.nextId++, text: V040_HISTORY, at: new Date().toISOString() });
+    }
+    // v0.4.0 の新項目（無ければ空で始める）
+    merged.bonds = normalizeBonds(merged.bonds);
+    merged.recent = Array.isArray(merged.recent)
+      ? merged.recent.filter((e) => e && typeof e.type === 'string').slice(0, RECENT_MAX)
+        .map((e) => ({ type: e.type.slice(0, 32), at: Number(e.at) || 0 }))
+      : [];
+    merged.wish = normalizeWish(merged.wish);
+    merged.wishLog = Array.isArray(merged.wishLog)
+      ? merged.wishLog.filter((w) => w && typeof w.text === 'string').slice(0, WISH_LOG_MAX)
+        .map((w) => ({ date: String(w.date || '').slice(0, 10), text: w.text.slice(0, 40) }))
+      : [];
+    merged.guests = merged.guests.map((g) => ({ ...g, tags: normalizeTags(g?.tags) }));
     if (!Number.isFinite(merged.crabs)) merged.crabs = 0;
     merged.crabs = Math.max(0, Math.min(CRAB_MAX, Math.floor(merged.crabs)));
     return merged;
@@ -214,6 +285,7 @@ export function subscribe(fn) { listeners.add(fn); return () => listeners.delete
 
 export function resetAll() {
   state = exampleState();
+  lastGrant = null;
   save();
 }
 
@@ -270,6 +342,7 @@ export function addLetter({ to, from, body, isReply = false, replyTo = null }) {
   };
   if (!letter.body) return null;
   state.letters.unshift(letter);
+  if (letter.isReply) { recordEvent('replied'); advanceWishQuiet('replied'); }
   save();
   return letter;
 }
@@ -335,7 +408,11 @@ export function addResidentReply(residentId, letter) {
 
 export function markLetterRead(id) {
   const letter = state.letters.find((x) => x.id === id);
-  if (letter && !letter.read) { letter.read = true; save(); }
+  if (letter && !letter.read) {
+    letter.read = true;
+    if (!letter.isReply) { recordEvent('letter_delivered'); advanceWishQuiet('letter_delivered'); }
+    save();
+  }
 }
 
 export function deleteLetter(id) {
@@ -360,6 +437,8 @@ export function addProposal({ from, title, body }) {
   }, state.nextId);
   if (!proposal.title) return null;
   state.proposals.unshift(proposal);
+  recordEvent('proposal_placed');
+  advanceWishQuiet('proposal_placed');
   save();
   return proposal;
 }
@@ -377,6 +456,7 @@ export function inspectProposal(id, customNote) {
   );
   p.inspected = true;
   p.inspectionNote = String(note).slice(0, 100);
+  recordEvent('proposal_inspected');
   save();
   return p;
 }
@@ -391,6 +471,7 @@ export function setProposalStatus(id, status) {
   p.status = status;
   p.inspected = true;
   if (status === 'adopted') {
+    recordEvent('proposal_adopted');
     state.history.unshift({
       id: state.nextId++,
       text: `${p.from}の提案「${p.title}」が採用された`,
@@ -410,8 +491,9 @@ export function addHistory(text) {
   save();
 }
 
-export function addGuest(params) {
-  const guest = { id: state.nextId++, params, living: false };
+export function addGuest(params, { tags = [] } = {}) {
+  const guest = { id: state.nextId++, params, living: false, tags: normalizeTags(tags) };
+  recordEvent('guest_arrived');
   state.guests.push(guest);
   state.history.unshift({
     id: state.nextId++,
@@ -442,10 +524,13 @@ export function addCrab() {
   if (count >= CRAB_MAX) {
     // 上限: 数はそのまま、古いカニが海へ帰って新しいカニと入れ替わる
     state.crabs = CRAB_MAX;
+    recordEvent('crab_added');
     addDiary(`カニがいっぱいなので、古いカニが海へ帰った。いま${CRAB_MAX}匹🦀`);
     return { count: CRAB_MAX, capped: true };
   }
   state.crabs = count + 1;
+  recordEvent('crab_added');
+  advanceWishQuiet('crab_added');
   addDiary(`カニが1匹増えた。いま${state.crabs}匹🦀`);
   return { count: state.crabs, capped: false };
 }
@@ -491,4 +576,127 @@ export function gardenDiversity() {
   };
   const active = Object.entries(niches).filter(([, on]) => on).map(([k]) => k);
   return { count: active.length, niches, active };
+}
+
+
+// ---------- v0.4.0: 性質・掛け合い・仲良し・今日の小さな願い・季節と天気 ----------
+// 保存せずに状態だけ更新する（呼び出し元の save でまとめて残す）
+function persistQuiet() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* 保存不可でも遊べる */ }
+}
+
+export function recordEvent(type, at = Date.now()) {
+  if (!type) return;
+  state.recent.unshift({ type: String(type).slice(0, 32), at });
+  if (state.recent.length > RECENT_MAX) state.recent.length = RECENT_MAX;
+}
+
+export function recentEventTypes(now = Date.now()) {
+  return [...new Set(state.recent.filter((e) => now - e.at < RECENT_WINDOW_MS).map((e) => e.type))];
+}
+
+function wishSnapshot() {
+  return { crabs: crabCount(), guests: state.guests.length };
+}
+
+// 日付が変わっていたら新しい願いにする（叶わなくても罰なし・失敗表示なし）
+export function ensureWish(date = new Date()) {
+  const key = life.dateKey(date);
+  if (state.wish && state.wish.date === key) return state.wish;
+  const def = life.pickWish(date, wishSnapshot());
+  state.wish = { date: key, id: def.id, progress: 0, granted: false };
+  persistQuiet();
+  return state.wish;
+}
+
+export function currentWish(date = new Date()) {
+  const w = ensureWish(date);
+  const def = life.wishById(w.id);
+  return { ...w, text: def.text, by: def.by, hint: def.hint || '' };
+}
+
+let lastGrant = null;
+// 叶ったら日記と庭の印に残す。叶った願いを返す（save は呼び出し元）。
+function advanceWishQuiet(eventType, date = new Date()) {
+  const w = ensureWish(date);
+  const r = life.advanceWish(w, eventType, wishSnapshot());
+  if (!r.changed) return null;
+  w.progress = r.progress;
+  if (!r.granted) return null;
+  w.granted = true;
+  const def = life.wishById(w.id);
+  const by = state.residents.find((x) => x.id === def.by)?.name || '住人';
+  const firstEver = state.wishLog.length === 0;
+  state.wishLog.unshift({ date: w.date, text: def.text });
+  if (state.wishLog.length > WISH_LOG_MAX) state.wishLog.length = WISH_LOG_MAX;
+  recordEvent('wish_granted');
+  state.diary.unshift({
+    id: state.nextId++,
+    text: `今日の小さな願い「${def.text}」が叶った。${by}がうれしそう✨`,
+    at: new Date().toISOString(),
+  });
+  if (firstEver) {
+    state.history.unshift({ id: state.nextId++, text: 'はじめて「今日の小さな願い」が叶い、庭に小さな星の花が咲いた', at: new Date().toISOString() });
+  }
+  lastGrant = { ...def, byName: by };
+  return lastGrant;
+}
+
+// main.js から出来事を伝える（会話・庭を見る・池・お茶など）。叶った願いがあれば返す。
+export function noteEvent(type, { date = new Date() } = {}) {
+  recordEvent(type);
+  const granted = advanceWishQuiet(type, date);
+  if (granted) save(); else persistQuiet();
+  return granted;
+}
+
+// 叶った願いを1回だけ受け取る（room内の操作で叶った場合に main が演出する）
+export function takeGrantedWish() {
+  const g = lastGrant;
+  lastGrant = null;
+  return g;
+}
+
+export function wishMarks() { return Math.min(7, state.wishLog.length); }
+
+// 仲良し（会話するたびに少し深まる。数値は画面に出さない）
+export function bumpBond(a, b, amount = 1) {
+  if (!a || !b || a === b) return 0;
+  const key = life.bondKey(a, b);
+  state.bonds[key] = Math.min(BOND_MAX, (state.bonds[key] || 0) + amount);
+  persistQuiet();
+  return life.bondLevel(state.bonds[key]);
+}
+export function bondLevelOf(a, b) {
+  return life.bondLevel(state.bonds[life.bondKey(a, b)] || 0);
+}
+// いちばん仲良しの相手のID（無ければnull）
+export function closestFriend(id) {
+  let best = null, bestN = 0;
+  for (const [k, n] of Object.entries(state.bonds)) {
+    const [x, y] = k.split(':');
+    if (x !== id && y !== id) continue;
+    if (n > bestN) { bestN = n; best = x === id ? y : x; }
+  }
+  return life.bondLevel(bestN) >= 1 ? best : null;
+}
+
+// 行動選択と掛け合いの文脈（性質 × 時刻 × 島の状態 × 天気・季節）
+export function lifeContext(hour, date = new Date()) {
+  const wish = currentWish(date);
+  return {
+    hour,
+    slot: life.timeSlot(hour),
+    season: life.seasonOf(date),
+    weather: life.weatherOf(date),
+    unread: unreadCount(),
+    uninspected: uninspectedProposals().length,
+    pendingProposals: state.proposals.filter((p) => p.status === 'proposed').length,
+    guests: state.guests.length,
+    crabs: crabCount(),
+    gardenCount: gardenDiversity().count,
+    recent: recentEventTypes(),
+    wishText: wish.text,
+    wishGranted: wish.granted,
+  };
 }
