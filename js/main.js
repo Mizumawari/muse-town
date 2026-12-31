@@ -8,6 +8,7 @@ import * as nav from './nav.js';
 import {
   OPTIONS, RESIDENT_LOOKS, buildCharacter, makeMaterial, sanitizeParams,
   randomParams, encodeCard, decodeCard, loadPlayer, savePlayer, loadSlots, saveSlot,
+  setMaterialQuality, setDuskFactor,
 } from './characters.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -80,6 +81,7 @@ try {
   $('#webgl-fallback').hidden = false;
 }
 
+if (renderer) renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xcfe8f5, 18, 42);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
@@ -89,7 +91,10 @@ scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff2d8, 1.6);
 sun.position.set(6, 10, 4);
 sun.castShadow = true;
-sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.radius = 5;
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.02;
 sun.shadow.camera.left = sun.shadow.camera.bottom = -8;
 sun.shadow.camera.right = sun.shadow.camera.top = 8;
 scene.add(sun);
@@ -166,6 +171,8 @@ const sky = new THREE.Mesh(
           ccol *= 0.85 + 0.15 * smoothstep(0.4, 0.8, n);
           col = mix(col, ccol, cloud * 0.8 * (1.0 - uNight * 0.95));
         }
+        float horizonGlow = pow(1.0 - abs(vDir.y), 6.0) * max(dot(normalize(vec3(vDir.x, 0.0, vDir.z)), normalize(vec3(uSunDir.x, 0.0, uSunDir.z))), 0.0);
+        col += uSunColor * horizonGlow * 0.35 * (1.0 - uNight * 0.6);
         float haze = 1.0 - smoothstep(0.0, 0.22, abs(vDir.y));
         col = mix(col, uBottom, haze * 0.6);
         gl_FragColor = vec4(col, 1.0);
@@ -176,14 +183,83 @@ scene.add(sky);
 
 // ---------- 島 ----------
 function mat(color, opts) { return makeMaterial(THREE, color, opts); }
-function box(w, h, d, color, x, y, z) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color));
+
+// 手続き質感テクスチャ（木目・紙・陶器・芝・土・瓦）。色に掛ける白基調の濃淡だけ。
+const surfaceTexCache = {};
+function surfaceTexture(kind) {
+  if (surfaceTexCache[kind]) return surfaceTexCache[kind];
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 128, 128);
+  const rnd = (seed) => { const x = Math.sin(seed * 127.1) * 43758.5453; return x - Math.floor(x); };
+  if (kind === 'wood') {
+    for (let y = 0; y < 128; y += 2) {
+      const wave = Math.sin(y * 0.55) * 3 + Math.sin(y * 0.13) * 5;
+      ctx.fillStyle = `rgba(120,72,32,${0.10 + 0.10 * Math.abs(Math.sin(y * 0.4))})`;
+      ctx.fillRect(0, y + wave * 0.2, 128, 1.4);
+    }
+    for (let i = 0; i < 5; i++) {
+      ctx.strokeStyle = 'rgba(100,58,26,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(rnd(i + 3) * 128, rnd(i + 9) * 128, 7, 3.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else if (kind === 'paper') {
+    for (let i = 0; i < 900; i++) {
+      ctx.fillStyle = `rgba(160,140,110,${0.04 + rnd(i) * 0.06})`;
+      ctx.fillRect(rnd(i + 40) * 128, rnd(i + 80) * 128, 1.6, 1.6);
+    }
+  } else if (kind === 'ceramic') {
+    for (let x = 0; x < 128; x += 4) {
+      ctx.fillStyle = `rgba(255,255,255,${0.05 + 0.08 * Math.abs(Math.sin(x * 0.2))})`;
+      ctx.fillRect(x, 0, 2, 128);
+    }
+    ctx.fillStyle = 'rgba(120,90,70,0.10)';
+    ctx.fillRect(0, 104, 128, 3);
+  } else if (kind === 'grass') {
+    for (let i = 0; i < 1400; i++) {
+      const x = rnd(i + 7) * 128, y = rnd(i + 21) * 128;
+      ctx.strokeStyle = `rgba(46,110,40,${0.12 + rnd(i + 5) * 0.2})`;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (rnd(i + 2) - 0.5) * 3, y - 3 - rnd(i) * 4); ctx.stroke();
+    }
+  } else if (kind === 'soil') {
+    for (let i = 0; i < 700; i++) {
+      ctx.fillStyle = `rgba(70,44,24,${0.08 + rnd(i) * 0.16})`;
+      ctx.beginPath();
+      ctx.arc(rnd(i + 11) * 128, rnd(i + 31) * 128, 1 + rnd(i + 3) * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (kind === 'tile') {
+    for (let y = 0; y < 128; y += 21) {
+      ctx.fillStyle = 'rgba(90,40,24,0.22)';
+      ctx.fillRect(0, y, 128, 3);
+      ctx.fillStyle = 'rgba(255,235,220,0.16)';
+      ctx.fillRect(0, y + 3, 128, 3);
+    }
+    for (let x = 0; x < 128; x += 16) {
+      ctx.fillStyle = 'rgba(90,40,24,0.12)';
+      ctx.fillRect(x, 0, 2, 128);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  surfaceTexCache[kind] = tex;
+  return tex;
+}
+function texturedMat(color, kind, opts = {}) {
+  return mat(color, { ...opts, map: surfaceTexture(kind) });
+}
+function box(w, h, d, color, x, y, z, opts) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), opts?.texture ? texturedMat(color, opts.texture, opts) : mat(color, opts));
   m.position.set(x, y, z);
   m.castShadow = m.receiveShadow = true;
   return m;
 }
-function cyl(rt, rb, h, color, x, y, z, seg = 24) {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat(color));
+function cyl(rt, rb, h, color, x, y, z, seg = 24, opts) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), opts?.texture ? texturedMat(color, opts.texture, opts) : mat(color, opts));
   m.position.set(x, y, z);
   m.castShadow = m.receiveShadow = true;
   return m;
@@ -191,8 +267,8 @@ function cyl(rt, rb, h, color, x, y, z, seg = 24) {
 
 const island = new THREE.Group();
 scene.add(island);
-island.add(cyl(ISLAND_R, ISLAND_R * 0.55, 1.6, '#b08968', 0, -0.85, 0, 48));
-const grass = cyl(ISLAND_R, ISLAND_R, 0.18, '#8fce6e', 0, -0.09, 0, 48);
+island.add(cyl(ISLAND_R, ISLAND_R * 0.55, 1.6, '#b08968', 0, -0.85, 0, 48, { texture: 'soil' }));
+const grass = cyl(ISLAND_R, ISLAND_R, 0.18, '#8fce6e', 0, -0.09, 0, 48, { texture: 'grass', fuzz: 0.18 });
 grass.receiveShadow = true;
 island.add(grass);
 for (let i = 0; i < 7; i++) {
@@ -252,6 +328,12 @@ const pond = new THREE.Mesh(
         } else {
           col += uSunColor * pow(ripple, 4.0) * 0.18;
         }
+        if (uQuality > 0.5) {
+          float caustic = pow(sin(p.x * 46.0 + uTime * 1.1) * sin(p.y * 42.0 - uTime * 0.9), 2.0);
+          col += vec3(0.75, 0.95, 1.0) * caustic * 0.10 * (1.0 - uNight * 0.6);
+        }
+        float foam = smoothstep(0.86, 0.97, r) * (0.5 + 0.5 * sin(r * 60.0 - uTime * 2.4));
+        col = mix(col, vec3(0.97, 1.0, 1.0), foam * 0.35);
         float alpha = 0.90 * smoothstep(1.0, 0.91, r);
         gl_FragColor = vec4(col, alpha);
       }`,
@@ -325,8 +407,8 @@ for (let i = 0; i < 46; i++) {
 const house = new THREE.Group();
 house.position.set(-3.2, 0, -2.5);
 house.rotation.y = 0.5;
-house.add(box(1.9, 1.35, 1.6, '#fff3dd', 0, 0.68, 0));
-const roof = new THREE.Mesh(new THREE.ConeGeometry(1.65, 0.95, 4), mat('#e88a6a'));
+house.add(box(1.9, 1.35, 1.6, '#fff3dd', 0, 0.68, 0, { texture: 'paper' }));
+const roof = new THREE.Mesh(new THREE.ConeGeometry(1.65, 0.95, 4), texturedMat('#e88a6a', 'tile', { sheen: 0.3 }));
 roof.position.y = 1.85;
 roof.rotation.y = Math.PI / 4;
 roof.scale.set(1, 1, 0.85);
@@ -334,7 +416,7 @@ roof.castShadow = true;
 house.add(roof);
 // 煙突
 house.add(box(0.28, 0.52, 0.28, '#c96f53', -0.48, 2.02, -0.22));
-house.add(box(0.46, 0.85, 0.06, '#8a5a3b', 0.35, 0.43, 0.82)); // ドア
+house.add(box(0.46, 0.85, 0.06, '#8a5a3b', 0.35, 0.43, 0.82, { texture: 'wood' })); // ドア
 const windowMat = new THREE.MeshBasicMaterial({ color: 0xbfe3f2 });
 const win = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.05), windowMat);
 win.position.set(-0.45, 0.85, 0.82);
@@ -358,7 +440,7 @@ const mailbox = new THREE.Group();
 mailbox.position.set(MAILBOX_POS.x, 0, MAILBOX_POS.z);
 mailbox.userData.tapKind = 'mailbox';
 mailbox.add(cyl(0.05, 0.05, 0.8, '#8a5a3b', 0, 0.4, 0, 8));
-mailbox.add(box(0.52, 0.36, 0.36, '#e86a6a', 0, 0.95, 0));
+mailbox.add(box(0.52, 0.36, 0.36, '#e86a6a', 0, 0.95, 0, { gloss: 0.7, sheen: 0.3 }));
 const mailFlag = box(0.05, 0.34, 0.16, '#ffd97a', 0.3, 1.05, 0);
 mailbox.add(mailFlag);
 island.add(mailbox);
@@ -366,11 +448,11 @@ island.add(mailbox);
 // ちゃぶ台とお茶＋湯気
 const chabudai = new THREE.Group();
 chabudai.position.set(0.4, 0, 0.9);
-chabudai.add(cyl(0.62, 0.62, 0.07, '#c89b6a', 0, 0.30, 0, 28));
+chabudai.add(cyl(0.62, 0.62, 0.07, '#c89b6a', 0, 0.30, 0, 28, { texture: 'wood', sheen: 0.35 }));
 chabudai.add(cyl(0.09, 0.13, 0.28, '#a87c50', 0, 0.14, 0, 12));
 const cupCoords = [[-0.3, 0.15], [0.32, -0.1], [0.05, 0.36]];
 for (const [cx, cz] of cupCoords) {
-  chabudai.add(cyl(0.09, 0.07, 0.09, '#ffffff', cx, 0.38, cz, 14));
+  chabudai.add(cyl(0.09, 0.07, 0.09, '#ffffff', cx, 0.38, cz, 14, { texture: 'ceramic', gloss: 0.85 }));
   chabudai.add(cyl(0.075, 0.075, 0.02, '#7fae5a', cx, 0.425, cz, 14));
 }
 const teaSteamPuffs = [];
@@ -387,7 +469,7 @@ const desk = new THREE.Group();
 desk.position.set(DESK_POS.x, 0, DESK_POS.z);
 desk.rotation.y = -0.4;
 desk.userData.tapKind = 'desk';
-desk.add(box(1.1, 0.07, 0.6, '#c89b6a', 0, 0.55, 0));
+desk.add(box(1.1, 0.07, 0.6, '#c89b6a', 0, 0.55, 0, { texture: 'wood', sheen: 0.3 }));
 for (const [lx, lz] of [[-0.48, -0.24], [0.48, -0.24], [-0.48, 0.24], [0.48, 0.24]]) {
   desk.add(box(0.07, 0.55, 0.07, '#a87c50', lx, 0.27, lz));
 }
@@ -422,7 +504,7 @@ function syncDeskPapers() {
 const shelf = new THREE.Group();
 shelf.position.set(-2.9, 0, -1.1);
 shelf.rotation.y = 0.9;
-shelf.add(box(1.0, 1.25, 0.3, '#a87c50', 0, 0.63, 0));
+shelf.add(box(1.0, 1.25, 0.3, '#a87c50', 0, 0.63, 0, { texture: 'wood' }));
 const bookColors = ['#e86a6a', '#6a9fe8', '#7fc46a', '#f2c14e', '#b48ae0', '#f29bc4'];
 for (let row = 0; row < 3; row++) {
   for (let i = 0; i < 6; i++) {
@@ -718,8 +800,9 @@ function buildPot() {
   if (growth === lastPotGrowth && potGroup.children.length > 0) return;
   lastPotGrowth = growth;
   disposeChildren(potGroup);
-  potGroup.add(cyl(0.30, 0.22, 0.36, '#d98a5f', 0, 0.28, 0, 18)); // 鉢
-  potGroup.add(cyl(0.27, 0.27, 0.05, '#5d4630', 0, 0.47, 0, 18)); // 土
+  potGroup.add(cyl(0.30, 0.22, 0.36, '#d98a5f', 0, 0.28, 0, 18, { texture: 'ceramic', gloss: 0.55 })); // 鉢
+  potGroup.add(cyl(0.325, 0.30, 0.07, '#c97a4f', 0, 0.44, 0, 18, { texture: 'ceramic', gloss: 0.55 })); // 鉢の縁
+  potGroup.add(cyl(0.27, 0.27, 0.05, '#5d4630', 0, 0.47, 0, 18, { texture: 'soil' })); // 土
   if (growth >= 1) {
     potGroup.add(cyl(0.025, 0.035, 0.34, '#5da85e', 0, 0.65, 0, 8)); // 茎
     for (const side of [-1, 1]) {
@@ -882,7 +965,7 @@ const CRAB_COLORS = ['#e4572e', '#d64541', '#f06543', '#c94f38', '#e8836b'];
 function buildCrab() {
   const color = CRAB_COLORS[Math.floor(Math.random() * CRAB_COLORS.length)];
   const group = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.17, 14, 10), mat(color, { rim: 0.4 }));
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.17, 18, 14), mat(color, { rim: 0.4, gloss: 0.65, sheen: 0.3 }));
   body.position.y = 0.15;
   body.scale.set(1.3, 0.55, 0.95);
   body.castShadow = true;
@@ -899,7 +982,7 @@ function buildCrab() {
   for (const side of [-1, 1]) {
     const claw = new THREE.Group();
     claw.position.set(side * 0.24, 0.15, 0.15);
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), mat(color, { rim: 0.4 }));
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.09, 14, 12), mat(color, { rim: 0.4, gloss: 0.6 }));
     palm.scale.set(0.8, 0.75, 1.25);
     palm.castShadow = true;
     claw.add(palm);
@@ -1023,7 +1106,8 @@ for (let i = 0; i < PARTICLE_COUNT; i++) {
 }
 particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePos, 3));
 const particleMat = new THREE.PointsMaterial({
-  color: 0xf7c8d8, size: 0.09, transparent: true, opacity: 0.85, depthWrite: false,
+  color: 0xf7c8d8, size: 0.16, transparent: true, opacity: 0.85, depthWrite: false,
+  map: glowTexture(), alphaTest: 0.01,
 });
 const particles = new THREE.Points(particleGeo, particleMat);
 scene.add(particles);
@@ -1821,6 +1905,8 @@ function applyTimeOfDay() {
   skyUniforms.uBottom.value.copy(pal.bottom);
   skyUniforms.uSunColor.value.copy(pal.sunColor);
   skyUniforms.uNight.value = pal.night;
+  // 夕方（17時半〜19時半）にあわいの青などが少し深くなる
+  setDuskFactor(Math.max(0, 1 - Math.abs(hour - 18.4) / 1.6));
 
   // 池シェーダーにも空と光の色を連動させる
   pondUniforms.uSkyColor.value.copy(pal.bottom);
@@ -2165,7 +2251,7 @@ function updateActor(actor, dt, t, night, nowSec) {
   actor.blinkTimer -= dt;
   const blink = actor.blinkTimer < 0.12;
   if (actor.blinkTimer <= 0) actor.blinkTimer = 1.6 + Math.random() * 3;
-  for (const eye of parts.eyes) eye.scale.y = blink || actor.lying ? 0.12 : 1.15;
+  for (const eye of parts.eyes) eye.scale.y = (blink || actor.lying ? 0.12 : 1) * (eye.userData.baseScaleY || 1);
 }
 
 // 焚き火の炎・洗濯物の揺れ（揺らぎは高画質のみ。軽では静止して負荷を抑える）
@@ -2622,7 +2708,9 @@ function renderFriendList() {
     const avatar = el('div', 'friend-avatar');
     avatar.title = `${card.museName}の見た目プレビュー`;
     avatar.style.background =
-      `linear-gradient(to bottom, ${p.hairColor} 0 34%, ${p.skin} 34% 68%, ${p.outfitColor} 68% 100%)`;
+      p.bodyType === 'plush'
+        ? `linear-gradient(to bottom, ${p.bodyColorTop} 0%, ${p.bodyColor} 70%, ${p.outfit === 'none' ? p.bodyColor : p.outfitColor} 100%)`
+        : `linear-gradient(to bottom, ${p.hairColor} 0 34%, ${p.skin} 34% 68%, ${p.outfitColor} 68% 100%)`;
     const titleWrap = el('div');
     titleWrap.append(el('h3', null, card.museName));
     const sub = [card.ownerName ? `持ち主: ${card.ownerName}` : '', card.mine ? '自分の登録' : '']
@@ -2753,6 +2841,11 @@ const CREATOR_FIELDS = [
   ['name', '名前', 'text'],
   ['phrase', '一言フレーズ', 'text'],
   ['personality', '性格', 'select'],
+  ['bodyType', '体型', 'select'],
+  ['faceType', '顔の種類', 'select'],
+  ['bodyColorTop', '体の色（上）', 'color'],
+  ['bodyColor', '体の色（下）', 'color'],
+  ['fuzz', 'ふわふわ質感', 'range'],
   ['skin', '肌の色', 'color'],
   ['hairStyle', '髪型', 'select'],
   ['hairColor', '髪色', 'color'],
@@ -2768,8 +2861,10 @@ const CREATOR_FIELDS = [
   ['height', '身長', 'range'],
   ['roundness', '丸み', 'range'],
   ['accessory', 'アクセサリ', 'select'],
+  ['subAccessory', '小物2', 'select'],
+  ['headItem', '季節の頭小物', 'select'],
 ];
-const RANGE_SPEC = { blush: [0, 1, 0.05], height: [0.85, 1.15, 0.01], roundness: [0.85, 1.3, 0.01] };
+const RANGE_SPEC = { blush: [0, 1, 0.05], height: [0.85, 1.15, 0.01], roundness: [0.85, 1.3, 0.01], fuzz: [0, 1, 0.05] };
 
 function renderCreator() {
   const wrap = $('#creator-controls');
@@ -3022,6 +3117,7 @@ $('#select-quality').addEventListener('change', (e) => {
   quality = e.target.value;
   const light = quality === 'light';
   uQuality.value = light ? 0 : 1;
+  setMaterialQuality(!light);
   particles.visible = !light;
   if (renderer) {
     renderer.shadowMap.enabled = !light;
