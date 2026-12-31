@@ -3,6 +3,7 @@
 // 初期データは一般的な作例のみ（実在リポジトリ名・個人情報は入れない）。
 
 const STORAGE_KEY = 'muse-town-room-v1';
+export const CRAB_MAX = 12; // カニ撒き散らしボタンの上限（おひたしの提案）
 
 export const MODES = [
   'talking', 'researching', 'reviewing', 'mailing', 'patrolling',
@@ -78,16 +79,23 @@ function exampleState() {
     ],
     proposals: [
       {
+        id: 2, from: 'おひたし', title: 'カニ撒き散らしボタン',
+        body: '押すたびに小さなカニが1匹増えて島を横歩きするボタン。上限12匹。',
+        status: 'adopted', at: now,
+      },
+      {
         id: 1, from: 'あわい', title: '季節の鉢',
         body: '手紙が届くたびに少し育ち、日記が増えると花が開く仕掛け。',
         status: 'adopted', at: now,
       },
     ],
     history: [
+      { id: 3, text: 'おひたしの提案でカニ撒き散らしボタンが増えた', at: now },
       { id: 1, text: 'ほとりの部屋ができた（ほとり・あわい・おひたしが入居）', at: now },
       { id: 2, text: 'あわいの提案で季節の鉢が増えた', at: now },
     ],
     guests: [], // キャラカードで迎えた来訪者 {id, params, living}
+    crabs: 0, // カニ撒き散らしボタンで増えたカニの数（おひたしの提案）
     nextId: 100,
   };
 }
@@ -102,7 +110,27 @@ function load() {
     const parsed = JSON.parse(raw);
     // 形が壊れていたら作例に戻す（古い保存で開けなくならないように）
     if (!parsed || !Array.isArray(parsed.residents)) return exampleState();
-    return { ...exampleState(), ...parsed };
+    const merged = { ...exampleState(), ...parsed };
+    // 既存の保存にも、カニ撒き散らしボタン（おひたしの提案）の初期記録を足す
+    if (Array.isArray(merged.proposals)
+      && !merged.proposals.some((p) => p.title === 'カニ撒き散らしボタン')) {
+      merged.proposals.unshift({
+        id: merged.nextId++, from: 'おひたし', title: 'カニ撒き散らしボタン',
+        body: '押すたびに小さなカニが1匹増えて島を横歩きするボタン。上限12匹。',
+        status: 'adopted', at: new Date().toISOString(),
+      });
+    }
+    if (Array.isArray(merged.history)
+      && !merged.history.some((h) => h.text.includes('カニ撒き散らしボタン'))) {
+      merged.history.unshift({
+        id: merged.nextId++,
+        text: 'おひたしの提案でカニ撒き散らしボタンが増えた',
+        at: new Date().toISOString(),
+      });
+    }
+    if (!Number.isFinite(merged.crabs)) merged.crabs = 0;
+    merged.crabs = Math.max(0, Math.min(CRAB_MAX, Math.floor(merged.crabs)));
+    return merged;
   } catch {
     return exampleState();
   }
@@ -227,6 +255,24 @@ export function setGuestLiving(id, living) {
 export function removeGuest(id) {
   state.guests = state.guests.filter((x) => x.id !== id);
   save();
+}
+
+// カニ撒き散らしボタン（おひたしの提案）。押すたびに1匹増え、上限で古いカニが海へ帰る。
+export function crabCount() {
+  return Math.max(0, Math.min(CRAB_MAX, Math.floor(state.crabs) || 0));
+}
+
+export function addCrab() {
+  const count = crabCount();
+  if (count >= CRAB_MAX) {
+    // 上限: 数はそのまま、古いカニが海へ帰って新しいカニと入れ替わる
+    state.crabs = CRAB_MAX;
+    addDiary(`カニがいっぱいなので、古いカニが海へ帰った。いま${CRAB_MAX}匹🦀`);
+    return { count: CRAB_MAX, capped: true };
+  }
+  state.crabs = count + 1;
+  addDiary(`カニが1匹増えた。いま${state.crabs}匹🦀`);
+  return { count: state.crabs, capped: false };
 }
 
 // 季節の鉢の成長段階 0..4（あわいの提案）。手紙数と日記数で育つ。

@@ -375,6 +375,155 @@ function buildPot() {
 }
 buildPot();
 
+// ---------- カニ撒き散らし（おひたしの提案） ----------
+// ボタンを押すたびに小さなカニが1匹増えて横歩きする。上限12匹で、
+// 古いカニが海へ帰って新しいカニと入れ替わる。数はroom.jsがlocalStorageに保存。
+const crabs = [];
+let crabPendingSpawn = false;
+const CRAB_COLORS = ['#e4572e', '#d64541', '#f06543', '#c94f38', '#e8836b'];
+
+function buildCrab() {
+  const color = CRAB_COLORS[Math.floor(Math.random() * CRAB_COLORS.length)];
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.17, 14, 10), mat(color, { rim: 0.4 }));
+  body.position.y = 0.15;
+  body.scale.set(1.3, 0.55, 0.95);
+  body.castShadow = true;
+  group.add(body);
+  // 目（柄の先に黒目）
+  for (const side of [-1, 1]) {
+    const stalk = cyl(0.012, 0.012, 0.12, color, side * 0.06, 0.27, 0.13, 6);
+    stalk.rotation.x = -0.35;
+    group.add(stalk);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), mat('#33261f'));
+    eye.position.set(side * 0.06, 0.34, 0.16);
+    group.add(eye);
+  }
+  // ハサミ
+  const claws = [];
+  for (const side of [-1, 1]) {
+    const claw = new THREE.Group();
+    claw.position.set(side * 0.24, 0.15, 0.15);
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), mat(color, { rim: 0.4 }));
+    palm.scale.set(0.8, 0.75, 1.25);
+    palm.castShadow = true;
+    claw.add(palm);
+    const pincer = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.13, 8), mat(color));
+    pincer.position.set(side * 0.03, 0.02, 0.13);
+    pincer.rotation.x = Math.PI / 2.4;
+    claw.add(pincer);
+    group.add(claw);
+    claws.push(claw);
+  }
+  // 脚（左右3本ずつ、歩くときにわさわさ動く）
+  const legs = [];
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const leg = cyl(0.014, 0.01, 0.26, color, side * 0.27, 0.09, -0.09 + i * 0.09, 6);
+      leg.rotation.z = side * 1.15;
+      leg.rotation.y = (i - 1) * 0.35;
+      group.add(leg);
+      legs.push(leg);
+    }
+  }
+  return { group, legs, claws };
+}
+
+function spawnCrab() {
+  const { group, legs, claws } = buildCrab();
+  const [x, z] = randomSpot();
+  group.position.set(x, 0, z);
+  group.rotation.y = Math.random() * Math.PI * 2;
+  scene.add(group);
+  const crab = {
+    group, legs, claws, target: null, idleTimer: Math.random() * 2,
+    phase: Math.random() * Math.PI * 2, spawnT: 0, leaving: false,
+  };
+  crabs.push(crab);
+  return crab;
+}
+
+function removeCrab(crab) {
+  scene.remove(crab.group);
+  crab.group.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) obj.material.dispose();
+  });
+  crabs.splice(crabs.indexOf(crab), 1);
+}
+
+// 保存されたカニの数に島のカニを合わせる（再訪時の復元・作例リセット連動）
+function syncCrabs() {
+  const desired = room.crabCount();
+  const label = $('#crab-count');
+  if (label) label.textContent = desired > 0 ? `いま${desired}匹` : '';
+  if (desired === 0) {
+    crabPendingSpawn = false;
+    while (crabs.length) removeCrab(crabs[0]);
+    return;
+  }
+  // 海へ帰る途中のカニがいる間は、帰り着いてから新しいカニを出す
+  if (crabs.some((c) => c.leaving)) return;
+  while (crabs.length < desired) spawnCrab();
+  while (crabs.length > desired) removeCrab(crabs[0]);
+}
+
+function updateCrabs(dt, t) {
+  for (const crab of [...crabs]) {
+    const { group } = crab;
+    if (crab.spawnT < 1) crab.spawnT = Math.min(1, crab.spawnT + dt * 2.2);
+    const pop = 0.4 + 0.6 * crab.spawnT;
+    group.scale.setScalar(crab.leaving ? Math.max(0.05, pop * (1 - crab.leaveT)) : pop);
+
+    if (!crab.target && !crab.leaving) {
+      crab.idleTimer -= dt;
+      if (crab.idleTimer <= 0) {
+        crab.idleTimer = 1.5 + Math.random() * 3.5;
+        // ときどき池のほとりへ寄る
+        crab.target = Math.random() < 0.4
+          ? clampToIsland(POND.x + (Math.random() - 0.5) * 2.6, POND.z + (Math.random() - 0.5) * 2.6)
+          : randomSpot();
+      }
+    }
+    let walking = false;
+    if (crab.target) {
+      const dx = crab.target[0] - group.position.x;
+      const dz = crab.target[1] - group.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.07) {
+        crab.target = null;
+        if (crab.leaving) {
+          removeCrab(crab);
+          if (crabPendingSpawn) { crabPendingSpawn = false; spawnCrab(); }
+          continue;
+        }
+      } else {
+        walking = true;
+        const step = Math.min(dist, 0.38 * dt);
+        group.position.x += (dx / dist) * step;
+        group.position.z += (dz / dist) * step;
+        // 横歩き: 体の正面は進行方向と直角
+        const targetRot = Math.atan2(dx, dz) + Math.PI / 2;
+        let diff = targetRot - group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        group.rotation.y += diff * Math.min(1, dt * 6);
+        if (crab.leaving) crab.leaveT = Math.min(1, (crab.leaveT || 0) + dt * 0.45);
+      }
+    }
+    // 撒かれた直後は少し上から落ちてくる
+    const drop = (1 - crab.spawnT) * (1 - crab.spawnT) * 0.9;
+    group.position.y = drop + (walking ? Math.abs(Math.sin(t * 13 + crab.phase)) * 0.025 : 0);
+    crab.legs.forEach((leg, i) => {
+      leg.rotation.x = walking ? Math.sin(t * 16 + crab.phase + i * 1.1) * 0.4 : 0;
+    });
+    crab.claws.forEach((claw, i) => {
+      claw.rotation.z = Math.sin(t * (walking ? 7 : 2.2) + crab.phase + i * Math.PI) * 0.18;
+    });
+  }
+}
+syncCrabs(); // 保存されていたカニを復元
+
 // ---------- パーティクル（昼は花びら、夜は蛍） ----------
 const PARTICLE_COUNT = 90;
 const particleGeo = new THREE.BufferGeometry();
@@ -749,6 +898,7 @@ function animate() {
   const night = applyTimeOfDay();
 
   for (const actor of [...actors]) updateActor(actor, dt, t, night);
+  updateCrabs(dt, t);
 
   // パーティクル漂い
   if (particles.visible) {
@@ -1274,8 +1424,31 @@ function renderHistory() {
     list.append(li);
   }
 }
+// カニ撒き散らしボタン（おひたしの提案）
+$('#crab-button').addEventListener('click', () => {
+  const result = room.addCrab(); // 日記と保存はroom.js側。renderAll経由でsyncCrabsも走る
+  const ohitashi = residentActors.ohitashi;
+  if (result.capped) {
+    // 上限: 一番古いカニが海へ帰り、帰り着いたら新しいカニが来る
+    const oldest = crabs.find((c) => !c.leaving);
+    if (oldest) {
+      oldest.leaving = true;
+      oldest.leaveT = 0;
+      const d = Math.hypot(oldest.group.position.x, oldest.group.position.z) || 1;
+      oldest.target = [
+        oldest.group.position.x / d * (ISLAND_R + 1.8),
+        oldest.group.position.z / d * (ISLAND_R + 1.8),
+      ];
+      crabPendingSpawn = true;
+    }
+    if (ohitashi) say(ohitashi, '海へ帰るカニさん、またね🦀', 4);
+  } else if (ohitashi) {
+    say(ohitashi, `カニさん、いらっしゃい🦀 いま${result.count}匹`, 4);
+  }
+});
+
 $('#reset-all').addEventListener('click', () => {
-  if (!confirm('このブラウザに保存した住人の編集・手紙・日記・友達掲示板の登録などを消して、作例に戻しますか？')) return;
+  if (!confirm('このブラウザに保存した住人の編集・手紙・日記・友達掲示板の登録・カニなどを消して、作例に戻しますか？')) return;
   room.resetAll();
   friends.resetFriends();
   buildPot();
@@ -1298,6 +1471,7 @@ $('#select-quality').addEventListener('change', (e) => {
 
 // 状態が変わったらパネルを描き直す
 function renderAll() {
+  syncCrabs();
   renderResidents();
   renderDiary();
   renderLetters();

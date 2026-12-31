@@ -159,4 +159,15 @@ button.danger { border: 1.5px solid var(--danger); background: #fdf0f0; color: v
 }
 #friend-code-output { margin-bottom: 0.8rem; }
 #friend-form label { display: grid; gap: 0.2rem; font-size: 0.8rem; color: var(--muted); }
+/* カニ撒き散らしボタン（おひたしの提案） */
+#crab-button {
+  position: absolute; right: 0.6rem; bottom: 0.6rem; z-index: 3;
+  border: 2px solid #e8a08a; background: rgba(255, 243, 238, 0.95);
+  color: #a44a32; border-radius: 999px; padding: 0.45rem 0.9rem;
+  font-size: 0.9rem; font-weight: bold; cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+#crab-button:hover { background: #ffe4d8; }
+#crab-button:active { transform: translateY(1px) scale(0.98); }
+#crab-count { font-weight: normal; font-size: 0.8rem; color: #c26a4e; }
 footer { padding: 0.5rem 1rem 1.2rem; color: var(--muted); font-size: 0.8rem; line-height: 1.6; }
