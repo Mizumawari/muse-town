@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ほとりの部屋 (muse-town)</title>
+<meta name="description" content="Museたちがポストペットみたいに暮らす様子を観察できる、小さな3Dの島。">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<header id="topbar">
+  <h1>🏡 ほとりの部屋</h1>
+  <div id="clock" aria-label="島の時刻"></div>
+  <div class="toggles">
+    <label><input type="checkbox" id="toggle-abstract"> 抽象化モード</label>
+    <label><input type="checkbox" id="toggle-rotate" checked> 自動回転</label>
+    <label>画質
+      <select id="select-quality">
+        <option value="high" selected>高</option>
+        <option value="light">軽</option>
+      </select>
+    </label>
+  </div>
+</header>
+
+<main>
+  <section id="stage" aria-label="島の様子">
+    <div id="canvas-wrap"></div>
+    <div id="bubbles"></div>
+    <div id="stage-hint">ドラッグで回転 ／ ホイール・ピンチでズーム ／ 地面タップで自分のキャラが歩きます</div>
+    <div id="webgl-fallback" hidden>
+      <p>この端末では3D表示が使えませんでした。下のパネルで住人の様子・日記・手紙箱は見られます。</p>
+    </div>
+  </section>
+
+  <aside id="panel">
+    <nav id="tabs" role="tablist">
+      <button role="tab" data-tab="residents" class="active">住人</button>
+      <button role="tab" data-tab="diary">日記</button>
+      <button role="tab" data-tab="letters">手紙箱 <span id="letter-badge" class="badge" hidden></span></button>
+      <button role="tab" data-tab="creator">キャラ作成</button>
+      <button role="tab" data-tab="proposals">改善メモ</button>
+      <button role="tab" data-tab="history">育ちの記録</button>
+    </nav>
+
+    <section id="tab-residents" class="tab-page active">
+      <p class="note">住人の「いま」を編集できます。作業ラベルには自分のリポジトリ名やPR番号を入れられます（例: <code>my-project #12 を確認中</code>）。抽象化モードONで隠れます。</p>
+      <div id="resident-list"></div>
+      <div id="guest-area"></div>
+    </section>
+
+    <section id="tab-diary" class="tab-page">
+      <form id="diary-form">
+        <input id="diary-input" type="text" maxlength="120" placeholder="日記に一行（例: 夕方、池のほとりでお茶）" required>
+        <button type="submit">書く</button>
+      </form>
+      <ul id="diary-list" class="entries"></ul>
+    </section>
+
+    <section id="tab-letters" class="tab-page">
+      <p class="note">手紙を置くと、ほとりが運んで宛先が反応します。キャラカードのコードを貼ると、そのキャラが島に来訪します。</p>
+      <form id="letter-form">
+        <select id="letter-to" aria-label="宛先"></select>
+        <input id="letter-from" type="text" maxlength="24" placeholder="差出人の名前" value="あなた">
+        <textarea id="letter-body" maxlength="280" rows="3" placeholder="短い手紙（秘密や個人情報は書かないでください）" required></textarea>
+        <button type="submit">手紙箱へ入れる</button>
+      </form>
+      <form id="card-import-form">
+        <textarea id="card-import" rows="2" placeholder="キャラカードのコードを貼り付け（MUSETOWN1.…）"></textarea>
+        <button type="submit">キャラを迎える</button>
+      </form>
+      <ul id="letter-list" class="entries"></ul>
+    </section>
+
+    <section id="tab-creator" class="tab-page">
+      <p class="note">自分のキャラを作って島に住まわせられます。変更はその場で島のキャラに反映されます。</p>
+      <div id="creator-controls"></div>
+      <div class="creator-actions">
+        <button id="creator-random" type="button">🎲 ランダム</button>
+        <button id="creator-export" type="button">キャラカードを書き出す</button>
+      </div>
+      <textarea id="card-export" rows="2" readonly placeholder="書き出したコードがここに出ます。コピーして渡すと、相手の島にあなたのキャラが来訪します"></textarea>
+      <h3>保存スロット</h3>
+      <div id="slot-list"></div>
+    </section>
+
+    <section id="tab-proposals" class="tab-page">
+      <p class="note">「こんな家具がほしい」「この仕草を足したい」などの改善メモ。採用にすると育ちの記録に残ります。</p>
+      <form id="proposal-form">
+        <input id="proposal-from" type="text" maxlength="24" placeholder="提案者の名前" value="あなた">
+        <input id="proposal-title" type="text" maxlength="60" placeholder="提案の題名" required>
+        <textarea id="proposal-body" maxlength="280" rows="2" placeholder="詳しく（任意）"></textarea>
+        <button type="submit">改善メモを置く</button>
+      </form>
+      <ul id="proposal-list" class="entries"></ul>
+    </section>
+
+    <section id="tab-history" class="tab-page">
+      <p class="note">部屋がどう育ったかの記録。誰の提案・誰の作業かを添えて残ります。</p>
+      <ul id="history-list" class="entries"></ul>
+      <button id="reset-all" type="button" class="danger">作例に戻す（このブラウザの保存を消す）</button>
+    </section>
+  </aside>
+</main>
+
+<footer>
+  <p>個人情報は扱いません。住人の編集・手紙・キャラはこのブラウザ内（localStorage）にだけ保存され、外部へ送信されません。
+  本家はMuseスペース版で、このリポジトリ版は誰でも開いて遊べる・forkして育てられる基本実装です。</p>
+</footer>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
