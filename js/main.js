@@ -11,6 +11,64 @@ import {
 const $ = (sel) => document.querySelector(sel);
 const ISLAND_R = 5.2;
 const POND = { x: 2.9, z: 1.1, r: 1.05 };
+const GARDEN_POS = { x: 2.9, z: -2.5 };
+const MAILBOX_POS = { x: 3.4, z: 2.5 };
+const DESK_POS = { x: -1.2, z: 1.1 };
+
+// ---------- 画面内トースト通知 & 安全な2段階確認 ----------
+let toastTimer = null;
+function showToast(message, ms = 3200) {
+  const node = $('#toast');
+  if (!node) return;
+  node.textContent = message;
+  node.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { node.hidden = true; }, ms);
+}
+
+function bindTwoStepConfirm(btn, confirmLabel, onConfirm) {
+  let armedUntil = 0;
+  let resetTimer = null;
+  const originalText = btn.textContent;
+  btn.addEventListener('click', () => {
+    const now = performance.now();
+    if (now < armedUntil) {
+      armedUntil = 0;
+      clearTimeout(resetTimer);
+      btn.textContent = originalText;
+      btn.classList.remove('confirming');
+      onConfirm();
+      return;
+    }
+    armedUntil = now + 3800;
+    btn.textContent = confirmLabel;
+    btn.classList.add('confirming');
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      armedUntil = 0;
+      btn.textContent = originalText;
+      btn.classList.remove('confirming');
+    }, 3800);
+  });
+}
+
+// Three.jsの子要素をリークなく破棄する（共有gradientMapは破棄しない）
+function disposeMaterial(m) {
+  if (!m) return;
+  if (Array.isArray(m)) { m.forEach(disposeMaterial); return; }
+  if (m.map) m.map.dispose();
+  m.dispose();
+}
+function disposeChildren(group) {
+  while (group.children.length) {
+    const child = group.children[0];
+    group.remove(child);
+    child.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) disposeMaterial(obj.material);
+    });
+  }
+}
 
 // ---------- シーン基本 ----------
 let renderer = null;
@@ -33,21 +91,26 @@ sun.shadow.mapSize.set(1024, 1024);
 sun.shadow.camera.left = sun.shadow.camera.bottom = -8;
 sun.shadow.camera.right = sun.shadow.camera.top = 8;
 scene.add(sun);
-const windowLight = new THREE.PointLight(0xffc978, 0, 6);
-windowLight.position.set(-3.2, 1.2, -2.4);
+const IS_MODERN_LIGHT = Number(THREE.REVISION || 160) >= 155;
+const windowLight = new THREE.PointLight(0xffb866, 0, 4.8, 2);
+windowLight.position.set(-2.65, 1.05, -1.75);
 scene.add(windowLight);
+const gardenLight = new THREE.PointLight(0xffd98e, 0, 2.8, 2);
+gardenLight.position.set(GARDEN_POS.x + 0.55, 0.55, GARDEN_POS.z + 0.45);
+scene.add(gardenLight);
 
 const uTime = { value: 0 };
+const uQuality = { value: 1 }; // 1=high, 0=light
 
-// ---------- 空シェーダー（グラデーション＋太陽/月のグロー＋星） ----------
+// ---------- 空シェーダー（グラデーション＋太陽/月のグロー＋星＋雲） ----------
 const skyUniforms = {
   uTop: { value: new THREE.Color(0x6db9e8) },
   uBottom: { value: new THREE.Color(0xd8f2fb) },
   uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.3) },
   uSunColor: { value: new THREE.Color(0xfff3c4) },
   uNight: { value: 0 },
-  uQuality: { value: 1 }, // 1=high, 0=light（lightは雲のfbmを省略）
-  uTime, // 共有uniform（雲の流れ・星の瞬き）
+  uQuality,
+  uTime,
 };
 const sky = new THREE.Mesh(
   new THREE.SphereGeometry(55, 32, 20),
@@ -74,7 +137,6 @@ const sky = new THREE.Mesh(
         return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x),
                    mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y);
       }
-      // fbm（最大4オクターブ）
       float fbm(vec2 p) {
         float a = 0.5, v = 0.0;
         for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + 17.0; a *= 0.5; }
@@ -84,27 +146,24 @@ const sky = new THREE.Mesh(
         float h = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
         vec3 col = mix(uBottom, uTop, pow(h, 0.75));
         float d = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
-        col += uSunColor * (pow(d, 220.0) * 1.2 + pow(d, 8.0) * 0.35); // 本体＋グロー
+        col += uSunColor * (pow(d, 220.0) * 1.2 + pow(d, 8.0) * 0.35);
         vec3 cell = floor(vDir * 90.0);
         float hs = hash(cell);
-        // ゆっくりした瞬き（周期およそ6〜12秒、幅は控えめ。星ごとに位相をずらす）
-        float hp = hash(cell + 17.0); // 位相・周期は星判定と別のハッシュでばらす
+        float hp = hash(cell + 17.0);
         float tw = 0.8 + 0.2 * sin(uTime * (0.5 + hp * 0.6) + hp * 400.0);
         float star = step(0.998, hs) * uNight * smoothstep(0.05, 0.4, vDir.y) * tw;
         col += vec3(star);
-        // 柔らかい雲（lightでは計算しない）
-        if (uQuality > 0.5 && vDir.y > 0.0 && uNight < 0.98) { // 深夜は雲を計算しない
+        if (uQuality > 0.5 && vDir.y > 0.0 && uNight < 0.98) {
           vec2 cuv = vDir.xz / (vDir.y + 0.25) * 1.3 + vec2(uTime * 0.012, uTime * 0.004);
           float n = fbm(cuv);
           float cover = smoothstep(0.48, 0.78, n);
-          float lowBand = 1.0 - smoothstep(0.08, 0.65, vDir.y); // 地平寄せ、上空は薄く
+          float lowBand = 1.0 - smoothstep(0.08, 0.65, vDir.y);
           float cloud = cover * mix(0.15, 1.0, lowBand) * smoothstep(0.0, 0.08, vDir.y);
-          float dusk = 1.0 - smoothstep(0.1, 0.5, uSunDir.y); // 夕方ほど太陽色
+          float dusk = 1.0 - smoothstep(0.1, 0.5, uSunDir.y);
           vec3 ccol = mix(vec3(1.0), uSunColor * 1.05, clamp(dusk * 0.7, 0.0, 1.0));
-          ccol *= 0.85 + 0.15 * smoothstep(0.4, 0.8, n); // 淡い陰影
+          ccol *= 0.85 + 0.15 * smoothstep(0.4, 0.8, n);
           col = mix(col, ccol, cloud * 0.8 * (1.0 - uNight * 0.95));
         }
-        // 地平のもや（uBottomへ寄せる）
         float haze = 1.0 - smoothstep(0.0, 0.22, abs(vDir.y));
         col = mix(col, uBottom, haze * 0.6);
         gl_FragColor = vec4(col, 1.0);
@@ -130,24 +189,36 @@ function cyl(rt, rb, h, color, x, y, z, seg = 24) {
 
 const island = new THREE.Group();
 scene.add(island);
-// 土台（浮島っぽく下がすぼまる）
 island.add(cyl(ISLAND_R, ISLAND_R * 0.55, 1.6, '#b08968', 0, -0.85, 0, 48));
-// 芝生
 const grass = cyl(ISLAND_R, ISLAND_R, 0.18, '#8fce6e', 0, -0.09, 0, 48);
 grass.receiveShadow = true;
 island.add(grass);
-// 小道（飛び石）
 for (let i = 0; i < 7; i++) {
   const t = i / 6;
   const stone = cyl(0.34, 0.38, 0.06, '#e8dcc8', -2.6 + t * 5.4, 0.03, 2.5 - Math.sin(t * Math.PI) * 0.9, 10);
   island.add(stone);
 }
 
-// ---------- 池シェーダー（波紋ときらめき） ----------
+// 地面タップ時の歩行波紋リング
+const tapRingMat = new THREE.MeshBasicMaterial({
+  color: 0xfffdf5, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false,
+});
+const tapRing = new THREE.Mesh(new THREE.RingGeometry(0.14, 0.22, 24), tapRingMat);
+tapRing.rotation.x = -Math.PI / 2;
+tapRing.position.y = 0.04;
+tapRing.visible = false;
+scene.add(tapRing);
+let tapRingT = 1;
+
+// ---------- 池シェーダー（空と時間帯の映り込み＋波紋） ----------
 const pondUniforms = {
   uTime,
+  uQuality,
   uDeep: { value: new THREE.Color(0x3d8fa8) },
   uShallow: { value: new THREE.Color(0xa8e0ea) },
+  uSkyColor: { value: new THREE.Color(0xd8f2fb) },
+  uSunColor: { value: new THREE.Color(0xfff3c4) },
+  uNight: { value: 0 },
 };
 const pond = new THREE.Mesh(
   new THREE.CircleGeometry(POND.r, 40),
@@ -159,15 +230,27 @@ const pond = new THREE.Mesh(
       void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `
       varying vec2 vUv;
-      uniform float uTime; uniform vec3 uDeep; uniform vec3 uShallow;
+      uniform float uTime; uniform float uQuality; uniform float uNight;
+      uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uSkyColor; uniform vec3 uSunColor;
       void main() {
         vec2 p = vUv - 0.5;
         float r = length(p) * 2.0;
-        float ripple = sin(r * 22.0 - uTime * 2.2) * 0.5 + 0.5;
-        float ripple2 = sin((p.x + p.y) * 30.0 + uTime * 1.4) * 0.5 + 0.5;
-        vec3 col = mix(uShallow, uDeep, smoothstep(0.15, 1.0, r));
-        col += vec3(1.0) * pow(ripple * ripple2, 3.0) * 0.35;
-        float alpha = 0.88 * smoothstep(1.0, 0.92, r);
+        float ripple = sin(r * 20.0 - uTime * 2.0) * 0.5 + 0.5;
+        vec3 baseShallow = mix(uShallow, vec3(0.24, 0.42, 0.62), uNight * 0.78);
+        vec3 baseDeep = mix(uDeep, vec3(0.10, 0.20, 0.36), uNight * 0.82);
+        vec3 col = mix(baseShallow, baseDeep, smoothstep(0.12, 1.0, r));
+        // 空の色を水面にほんのり映す
+        col = mix(col, uSkyColor, 0.22 * (1.0 - r * 0.45));
+        if (uQuality > 0.5) {
+          float ripple2 = sin((p.x * 1.2 + p.y * 0.9) * 28.0 + uTime * 1.35) * 0.5 + 0.5;
+          float glint = pow(ripple * ripple2, 3.2);
+          // 昼〜夕方は太陽色、夜は月明かりのきらめき
+          vec3 glintCol = mix(uSunColor, vec3(0.86, 0.92, 1.0), uNight * 0.7);
+          col += glintCol * glint * (0.38 - uNight * 0.12);
+        } else {
+          col += uSunColor * pow(ripple, 4.0) * 0.18;
+        }
+        float alpha = 0.90 * smoothstep(1.0, 0.91, r);
         gl_FragColor = vec4(col, alpha);
       }`,
   }),
@@ -175,7 +258,6 @@ const pond = new THREE.Mesh(
 pond.rotation.x = -Math.PI / 2;
 pond.position.set(POND.x, 0.045, POND.z);
 island.add(pond);
-// 池の縁の石
 for (let i = 0; i < 10; i++) {
   const a = (i / 10) * Math.PI * 2;
   const s = new THREE.Mesh(new THREE.SphereGeometry(0.13 + (i % 3) * 0.04, 10, 8), mat('#cbbfa8'));
@@ -196,7 +278,6 @@ function swayMaterial(color) {
         float swayPhase = position.x * 3.0 + position.z * 2.0;
         transformed.x += sin(uTime * 1.6 + swayPhase + position.y * 2.0) * 0.03 * max(position.y, 0.0);
         transformed.z += cos(uTime * 1.3 + swayPhase) * 0.02 * max(position.y, 0.0);`);
-    // リムライト側の注入も維持する
     const rimInject = m.userData.rimInject;
     if (rimInject) rimInject(shader);
   };
@@ -222,7 +303,7 @@ tree(4.3, -2.9, 1.0, '#6fbf6a');
 tree(-4.4, 1.6, 0.9, '#7cc47a');
 tree(1.4, -4.2, 1.05);
 tree(-1.6, -4.3, 0.85, '#a8d86e');
-// 花（小さな色玉）
+
 const flowerColors = ['#f7a8b8', '#ffd97a', '#ffffff', '#c3a6e8'];
 for (let i = 0; i < 46; i++) {
   const a = Math.random() * Math.PI * 2;
@@ -248,6 +329,8 @@ roof.rotation.y = Math.PI / 4;
 roof.scale.set(1, 1, 0.85);
 roof.castShadow = true;
 house.add(roof);
+// 煙突
+house.add(box(0.28, 0.52, 0.28, '#c96f53', -0.48, 2.02, -0.22));
 house.add(box(0.46, 0.85, 0.06, '#8a5a3b', 0.35, 0.43, 0.82)); // ドア
 const windowMat = new THREE.MeshBasicMaterial({ color: 0xbfe3f2 });
 const win = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.05), windowMat);
@@ -255,36 +338,79 @@ win.position.set(-0.45, 0.85, 0.82);
 house.add(win);
 island.add(house);
 
+// 煙突の煙とちゃぶ台の湯気（高画質のみゆっくり立ち上る）
+const chimneyPuffs = [];
+for (let i = 0; i < 5; i++) {
+  const puffMat = new THREE.MeshBasicMaterial({ color: 0xfffdf8, transparent: true, opacity: 0, depthWrite: false });
+  const puff = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), puffMat);
+  house.add(puff);
+  chimneyPuffs.push({ mesh: puff, mat: puffMat, seed: i / 5 });
+}
+
 // 郵便受け（未読で旗が立つ）
 const mailbox = new THREE.Group();
-mailbox.position.set(3.4, 0, 2.5);
+mailbox.position.set(MAILBOX_POS.x, 0, MAILBOX_POS.z);
+mailbox.userData.tapKind = 'mailbox';
 mailbox.add(cyl(0.05, 0.05, 0.8, '#8a5a3b', 0, 0.4, 0, 8));
 mailbox.add(box(0.52, 0.36, 0.36, '#e86a6a', 0, 0.95, 0));
 const mailFlag = box(0.05, 0.34, 0.16, '#ffd97a', 0.3, 1.05, 0);
 mailbox.add(mailFlag);
 island.add(mailbox);
 
-// ちゃぶ台とお茶
+// ちゃぶ台とお茶＋湯気
 const chabudai = new THREE.Group();
 chabudai.position.set(0.4, 0, 0.9);
 chabudai.add(cyl(0.62, 0.62, 0.07, '#c89b6a', 0, 0.30, 0, 28));
 chabudai.add(cyl(0.09, 0.13, 0.28, '#a87c50', 0, 0.14, 0, 12));
-for (const [cx, cz] of [[-0.3, 0.15], [0.32, -0.1], [0.05, 0.36]]) {
+const cupCoords = [[-0.3, 0.15], [0.32, -0.1], [0.05, 0.36]];
+for (const [cx, cz] of cupCoords) {
   chabudai.add(cyl(0.09, 0.07, 0.09, '#ffffff', cx, 0.38, cz, 14));
-  chabudai.add(cyl(0.075, 0.075, 0.02, '#7fae5a', cx, 0.425, cz, 14)); // お茶
+  chabudai.add(cyl(0.075, 0.075, 0.02, '#7fae5a', cx, 0.425, cz, 14));
+}
+const teaSteamPuffs = [];
+for (let i = 0; i < 3; i++) {
+  const sm = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false });
+  const sp = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), sm);
+  chabudai.add(sp);
+  teaSteamPuffs.push({ mesh: sp, mat: sm, cup: cupCoords[i], seed: i * 0.33 });
 }
 island.add(chabudai);
 
-// 机と紙の山（確認作業の定位置）
+// 机と動的な紙の山（未読手紙・仮置き改善メモ・確認作業に応じて増減する）
 const desk = new THREE.Group();
-desk.position.set(-1.2, 0, 1.1);
+desk.position.set(DESK_POS.x, 0, DESK_POS.z);
 desk.rotation.y = -0.4;
+desk.userData.tapKind = 'desk';
 desk.add(box(1.1, 0.07, 0.6, '#c89b6a', 0, 0.55, 0));
-for (const [lx, lz] of [[-0.48, -0.24], [0.48, -0.24], [-0.48, 0.24], [0.48, 0.24]])
+for (const [lx, lz] of [[-0.48, -0.24], [0.48, -0.24], [-0.48, 0.24], [0.48, 0.24]]) {
   desk.add(box(0.07, 0.55, 0.07, '#a87c50', lx, 0.27, lz));
-desk.add(box(0.42, 0.16, 0.32, '#fffdf5', -0.25, 0.67, 0));
-desk.add(box(0.36, 0.05, 0.28, '#dcefe4', 0.28, 0.61, 0.05));
+}
+desk.add(box(0.34, 0.045, 0.26, '#dcefe4', 0.30, 0.608, 0.05)); // 控えノート
+const deskPaperGroup = new THREE.Group();
+desk.add(deskPaperGroup);
 island.add(desk);
+
+let lastDeskKey = '';
+function syncDeskPapers() {
+  const w = room.deskWorkload();
+  const key = `${w.sheets}:${w.hasProvisional}:${w.needsInspection}`;
+  if (key === lastDeskKey) return;
+  lastDeskKey = key;
+  disposeChildren(deskPaperGroup);
+  for (let i = 0; i < w.sheets; i++) {
+    const sheet = box(0.40, 0.036, 0.30, i % 2 === 0 ? '#fffdf5' : '#f7f3e6', -0.24, 0.605 + i * 0.038, 0);
+    sheet.rotation.y = ((i % 3) - 1) * 0.07;
+    deskPaperGroup.add(sheet);
+  }
+  // 仮置き提案があるときは小さな黄色の栞（付箋）が紙の山から顔を出す
+  if (w.hasProvisional) {
+    const topY = 0.605 + (w.sheets - 1) * 0.038 + 0.022;
+    const tagColor = w.needsInspection ? '#ffd966' : '#a8e0c0';
+    const bookmark = box(0.14, 0.015, 0.08, tagColor, -0.02, topY, 0.08);
+    bookmark.rotation.y = 0.18;
+    deskPaperGroup.add(bookmark);
+  }
+}
 
 // 本棚
 const shelf = new THREE.Group();
@@ -311,7 +437,6 @@ calCanvas.width = calCanvas.height = 128;
   const ctx = calCanvas.getContext('2d');
   ctx.fillStyle = '#fffdf5'; ctx.fillRect(0, 0, 128, 128);
   ctx.fillStyle = '#e86a6a'; ctx.fillRect(0, 0, 128, 26);
-  ctx.fillStyle = '#8a7d6f';
   for (let r = 0; r < 4; r++)
     for (let c = 0; c < 7; c++) {
       ctx.beginPath();
@@ -340,22 +465,34 @@ napMat.add(box(1.15, 0.09, 0.7, '#a8d8ea', 0, 0.05, 0));
 napMat.add(box(0.34, 0.14, 0.5, '#ffffff', -0.36, 0.13, 0));
 island.add(napMat);
 
-// 庭（あわいの実験コーナー）と季節の鉢
+// 庭（あわいの実験コーナー）と季節の鉢＋多様性の草花
 const garden = new THREE.Group();
-garden.position.set(2.9, 0, -2.5);
+garden.position.set(GARDEN_POS.x, 0, GARDEN_POS.z);
+garden.userData.tapKind = 'garden';
 for (let i = 0; i < 7; i++) {
   const a = (i / 7) * Math.PI * 1.5 + 0.4;
   garden.add(box(0.07, 0.42, 0.04, '#e8dcc8', Math.cos(a) * 0.95, 0.21, Math.sin(a) * 0.95));
 }
-garden.add(cyl(0.8, 0.85, 0.1, '#7a5c3e', 0, 0.05, 0, 24)); // 畑
+garden.add(cyl(0.82, 0.88, 0.1, '#7a5c3e', 0, 0.05, 0, 24)); // 畑
 island.add(garden);
 
 const potGroup = new THREE.Group();
-potGroup.position.set(2.9, 0, -2.5);
+potGroup.position.set(GARDEN_POS.x, 0, GARDEN_POS.z);
+potGroup.userData.tapKind = 'garden';
 island.add(potGroup);
+
+const gardenFloraGroup = new THREE.Group();
+gardenFloraGroup.position.set(GARDEN_POS.x, 0, GARDEN_POS.z);
+gardenFloraGroup.userData.tapKind = 'garden';
+island.add(gardenFloraGroup);
+let lanternCoreMat = null;
+
+let lastPotGrowth = -1;
 function buildPot() {
-  potGroup.clear();
   const growth = room.potGrowth();
+  if (growth === lastPotGrowth && potGroup.children.length > 0) return;
+  lastPotGrowth = growth;
+  disposeChildren(potGroup);
   potGroup.add(cyl(0.30, 0.22, 0.36, '#d98a5f', 0, 0.28, 0, 18)); // 鉢
   potGroup.add(cyl(0.27, 0.27, 0.05, '#5d4630', 0, 0.47, 0, 18)); // 土
   if (growth >= 1) {
@@ -372,16 +509,15 @@ function buildPot() {
   if (growth >= 2) {
     const budCount = growth >= 3 ? 5 : 2;
     const month = new Date().getMonth();
-    const seasonColor = [3, 4, 5].includes(month) ? '#f7a8c4'   // 春: 桜色
-      : [6, 7, 8].includes(month) ? '#ffd97a'                   // 夏: ひまわり色
-      : [9, 10, 11].includes(month) ? '#f2a65a'                 // 秋: 橙
+    const seasonColor = [2, 3, 4].includes(month) ? '#f7a8c4'   // 春: 桜色
+      : [5, 6, 7].includes(month) ? '#ffd97a'                   // 夏: ひまわり色
+      : [8, 9, 10].includes(month) ? '#f2a65a'                  // 秋: 橙
       : '#c3d8f2';                                              // 冬: 雪色
     for (let i = 0; i < budCount; i++) {
       const a = (i / budCount) * Math.PI * 2;
       const fx = Math.cos(a) * 0.17, fz = Math.sin(a) * 0.17;
       potGroup.add(cyl(0.015, 0.02, 0.3, '#5da85e', fx * 0.6, 0.72, fz * 0.6, 6));
       if (growth >= 3) {
-        // 花びら
         for (let p = 0; p < 5; p++) {
           const pa = (p / 5) * Math.PI * 2;
           const petal = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), mat(seasonColor, { rim: 0.5 }));
@@ -401,18 +537,98 @@ function buildPot() {
     }
   }
   if (growth >= 4) {
-    // 満開: てっぺんにもう一輪
     const top = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 12), mat('#f7a8c4', { rim: 0.6 }));
     top.position.y = 1.18;
     top.scale.y = 0.75;
     potGroup.add(top);
   }
 }
-buildPot();
+
+let lastFloraKey = '';
+function buildGardenFlora() {
+  const div = room.gardenDiversity();
+  const key = div.active.join(',');
+  if (key === lastFloraKey) return;
+  lastFloraKey = key;
+  lanternCoreMat = null;
+  disposeChildren(gardenFloraGroup);
+
+  const { niches } = div;
+  // 1. クローバー（日記）
+  if (niches.clover) {
+    for (const [cx, cz] of [[-0.48, 0.22], [-0.36, 0.46]]) {
+      for (let k = 0; k < 3; k++) {
+        const a = (k / 3) * Math.PI * 2;
+        const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), swayMaterial('#63be6a'));
+        leaf.position.set(cx + Math.cos(a) * 0.05, 0.12, cz + Math.sin(a) * 0.05);
+        leaf.scale.set(1.1, 0.35, 1.1);
+        gardenFloraGroup.add(leaf);
+      }
+    }
+  }
+  // 2. つり鐘草（手紙の投函）
+  if (niches.bellflower) {
+    for (const [bx, bz] of [[0.46, -0.26], [0.34, -0.48]]) {
+      gardenFloraGroup.add(cyl(0.012, 0.016, 0.24, '#5da85e', bx, 0.21, bz, 6));
+      const bell = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.11, 10), mat('#9ab6f5', { rim: 0.5 }));
+      bell.position.set(bx + 0.02, 0.31, bz);
+      bell.rotation.z = -0.35;
+      gardenFloraGroup.add(bell);
+    }
+  }
+  // 3. 小さなキノコ（お返事の往復）
+  if (niches.mushroom) {
+    for (const [mx, mz, sc] of [[-0.45, -0.34, 1], [-0.30, -0.48, 0.78]]) {
+      gardenFloraGroup.add(cyl(0.026 * sc, 0.034 * sc, 0.12 * sc, '#fffdf5', mx, 0.14 * sc, mz, 8));
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.085 * sc, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), mat('#e87a6a'));
+      cap.position.set(mx, 0.19 * sc, mz);
+      gardenFloraGroup.add(cap);
+    }
+  }
+  // 4. 綿毛と野花（改善提案の種）
+  if (niches.dandelion) {
+    for (const [dx, dz] of [[0.06, 0.54], [0.26, 0.48]]) {
+      gardenFloraGroup.add(cyl(0.012, 0.015, 0.22, '#6fbf6a', dx, 0.20, dz, 6));
+      const puff = new THREE.Mesh(
+        new THREE.SphereGeometry(0.075, 12, 10),
+        new THREE.MeshBasicMaterial({ color: 0xfffdf8, transparent: true, opacity: 0.82 }),
+      );
+      puff.position.set(dx, 0.33, dz);
+      gardenFloraGroup.add(puff);
+    }
+  }
+  // 5. 苔石（カニや多様な役割分担）
+  if (niches.pebbles) {
+    for (const [px, pz, r] of [[0.14, -0.56, 0.09], [-0.08, -0.58, 0.07]]) {
+      const rock = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat('#b7afa0'));
+      rock.position.set(px, 0.11, pz);
+      rock.scale.y = 0.55;
+      gardenFloraGroup.add(rock);
+    }
+  }
+  // 6. 庭の小さな灯り（来訪者との縁）
+  if (niches.lantern) {
+    const lx = 0.55, lz = 0.36;
+    gardenFloraGroup.add(cyl(0.04, 0.055, 0.26, '#cbbfa8', lx, 0.20, lz, 8));
+    lanternCoreMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
+    const core = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.11), lanternCoreMat);
+    core.position.set(lx, 0.38, lz);
+    gardenFloraGroup.add(core);
+    const lRoof = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.09, 4), mat('#a89b88'));
+    lRoof.position.set(lx, 0.48, lz);
+    lRoof.rotation.y = Math.PI / 4;
+    gardenFloraGroup.add(lRoof);
+  }
+}
+
+function syncGardenAndDesk() {
+  buildPot();
+  buildGardenFlora();
+  syncDeskPapers();
+}
+syncGardenAndDesk();
 
 // ---------- カニ撒き散らし（おひたしの提案） ----------
-// ボタンを押すたびに小さなカニが1匹増えて横歩きする。上限12匹で、
-// 古いカニが海へ帰って新しいカニと入れ替わる。数はroom.jsがlocalStorageに保存。
 const crabs = [];
 let crabPendingSpawn = false;
 const CRAB_COLORS = ['#e4572e', '#d64541', '#f06543', '#c94f38', '#e8836b'];
@@ -425,7 +641,6 @@ function buildCrab() {
   body.scale.set(1.3, 0.55, 0.95);
   body.castShadow = true;
   group.add(body);
-  // 目（柄の先に黒目）
   for (const side of [-1, 1]) {
     const stalk = cyl(0.012, 0.012, 0.12, color, side * 0.06, 0.27, 0.13, 6);
     stalk.rotation.x = -0.35;
@@ -434,7 +649,6 @@ function buildCrab() {
     eye.position.set(side * 0.06, 0.34, 0.16);
     group.add(eye);
   }
-  // ハサミ
   const claws = [];
   for (const side of [-1, 1]) {
     const claw = new THREE.Group();
@@ -450,7 +664,6 @@ function buildCrab() {
     group.add(claw);
     claws.push(claw);
   }
-  // 脚（左右3本ずつ、歩くときにわさわさ動く）
   const legs = [];
   for (const side of [-1, 1]) {
     for (let i = 0; i < 3; i++) {
@@ -482,12 +695,11 @@ function removeCrab(crab) {
   scene.remove(crab.group);
   crab.group.traverse((obj) => {
     if (obj.geometry) obj.geometry.dispose();
-    if (obj.material) obj.material.dispose();
+    if (obj.material) disposeMaterial(obj.material);
   });
   crabs.splice(crabs.indexOf(crab), 1);
 }
 
-// 保存されたカニの数に島のカニを合わせる（再訪時の復元・作例リセット連動）
 function syncCrabs() {
   const desired = room.crabCount();
   const label = $('#crab-count');
@@ -497,7 +709,6 @@ function syncCrabs() {
     while (crabs.length) removeCrab(crabs[0]);
     return;
   }
-  // 海へ帰る途中のカニがいる間は、帰り着いてから新しいカニを出す
   if (crabs.some((c) => c.leaving)) return;
   while (crabs.length < desired) spawnCrab();
   while (crabs.length > desired) removeCrab(crabs[0]);
@@ -514,7 +725,6 @@ function updateCrabs(dt, t) {
       crab.idleTimer -= dt;
       if (crab.idleTimer <= 0) {
         crab.idleTimer = 1.5 + Math.random() * 3.5;
-        // ときどき池のほとりへ寄る
         crab.target = Math.random() < 0.4
           ? clampToIsland(POND.x + (Math.random() - 0.5) * 2.6, POND.z + (Math.random() - 0.5) * 2.6)
           : randomSpot();
@@ -537,7 +747,6 @@ function updateCrabs(dt, t) {
         const step = Math.min(dist, 0.38 * dt);
         group.position.x += (dx / dist) * step;
         group.position.z += (dz / dist) * step;
-        // 横歩き: 体の正面は進行方向と直角
         const targetRot = Math.atan2(dx, dz) + Math.PI / 2;
         let diff = targetRot - group.rotation.y;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -546,7 +755,6 @@ function updateCrabs(dt, t) {
         if (crab.leaving) crab.leaveT = Math.min(1, (crab.leaveT || 0) + dt * 0.45);
       }
     }
-    // 撒かれた直後は少し上から落ちてくる
     const drop = (1 - crab.spawnT) * (1 - crab.spawnT) * 0.9;
     group.position.y = drop + (walking ? Math.abs(Math.sin(t * 13 + crab.phase)) * 0.025 : 0);
     crab.legs.forEach((leg, i) => {
@@ -557,7 +765,6 @@ function updateCrabs(dt, t) {
     });
   }
 }
-syncCrabs(); // 保存されていたカニを復元
 
 // ---------- パーティクル（昼は花びら、夜は蛍） ----------
 const PARTICLE_COUNT = 90;
@@ -580,39 +787,10 @@ const bubblesEl = $('#bubbles');
 const actors = [];
 const SPEED = { relaxed: 0.55, genki: 1.0, caring: 0.75, mypace: 0.45 };
 
-function makeActor({ id, kind, params, x, z }) {
-  const group = buildCharacter(THREE, params);
-  group.position.set(x, 0, z);
-  scene.add(group);
-  const bubble = document.createElement('div');
-  bubble.className = 'bubble';
-  bubblesEl.appendChild(bubble);
-  const actor = {
-    id, kind, params: sanitizeParams(params), group,
-    parts: group.userData.parts, bubble,
-    target: null, queue: [], idleTimer: Math.random() * 3,
-    blinkTimer: 1 + Math.random() * 3, phase: Math.random() * Math.PI * 2,
-    speech: '', speechUntil: 0, lying: false, jumpT: 0,
-  };
-  actors.push(actor);
-  return actor;
-}
-function removeActor(actor) {
-  scene.remove(actor.group);
-  actor.group.traverse((obj) => {
-    if (obj.geometry) obj.geometry.dispose();
-    if (obj.material) { if (obj.material.map) obj.material.map.dispose(); obj.material.dispose(); }
-  });
-  actor.bubble.remove();
-  actors.splice(actors.indexOf(actor), 1);
-}
-function actorById(id) { return actors.find((a) => a.id === id); }
-
 function clampToIsland(x, z) {
   const d = Math.hypot(x, z);
   const max = ISLAND_R - 0.55;
   if (d > max) { x *= max / d; z *= max / d; }
-  // 池には入らない
   const pd = Math.hypot(x - POND.x, z - POND.z);
   if (pd < POND.r + 0.25 && pd > 0.001) {
     x = POND.x + (x - POND.x) / pd * (POND.r + 0.25);
@@ -625,7 +803,44 @@ function randomSpot() {
   const r = Math.random() * (ISLAND_R - 1.0);
   return clampToIsland(Math.cos(a) * r, Math.sin(a) * r);
 }
+
+syncCrabs(); // 保存されていたカニを復元
+
+function makeActor({ id, kind, params, x, z }) {
+  const group = buildCharacter(THREE, params);
+  group.position.set(x, 0, z);
+  group.userData.actorId = id;
+  scene.add(group);
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubblesEl.appendChild(bubble);
+  const actor = {
+    id, kind, params: sanitizeParams(params), group,
+    parts: group.userData.parts, bubble,
+    target: null, queue: [], idleTimer: Math.random() * 3,
+    blinkTimer: 1 + Math.random() * 3, phase: Math.random() * Math.PI * 2,
+    speech: '', speechUntil: 0, lying: false, jumpT: 0,
+    carryingEnvelope: false, inspecting: false,
+    socialPauseUntil: 0, socialFacePos: null, lastSocialAt: -20,
+    sleepZTimer: 2 + Math.random() * 4,
+  };
+  actors.push(actor);
+  return actor;
+}
+function removeActor(actor) {
+  scene.remove(actor.group);
+  actor.group.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) disposeMaterial(obj.material);
+  });
+  actor.bubble.remove();
+  const idx = actors.indexOf(actor);
+  if (idx >= 0) actors.splice(idx, 1);
+}
+function actorById(id) { return actors.find((a) => a.id === id); }
+
 function say(actor, text, seconds = 4) {
+  if (!actor || !text) return;
   actor.speech = text;
   actor.speechUntil = performance.now() / 1000 + seconds;
 }
@@ -670,22 +885,167 @@ function spawnGuest(guest) {
   return a;
 }
 
-// 手紙が届いたら、ほとりが郵便受け→宛先へ運ぶ
-function deliverLetter(letter) {
+// ---------- 手紙のFIFO配達キュー＋封筒手持ち＋住人のお返事 ----------
+const deliveryQueue = [];
+function pumpDeliveryQueue() {
   const hotori = residentActors.hotori;
+  if (!hotori || hotori.delivering || !deliveryQueue.length) return;
+  const letter = deliveryQueue.shift();
   const recipient = residentActors[letter.to] || player;
-  hotori.queue = [[3.1, 2.2], null]; // nullは宛先の現在地（到着時に解決）
-  hotori.delivering = { letter, recipient };
-  say(hotori, '手紙が届いたよ', 3);
+  hotori.delivering = { letter, recipient, stage: 'to_mailbox' };
+  hotori.carryingEnvelope = false;
+  hotori.target = clampToIsland(3.1, 2.2);
+  hotori.arriveAction = () => {
+    if (!hotori.delivering) return;
+    hotori.carryingEnvelope = true;
+    hotori.delivering.stage = 'to_recipient';
+    say(hotori, `${recipient.params.name}へ手紙を届けるね✉️`, 3.5);
+    const p = recipient.group.position;
+    hotori.target = clampToIsland(p.x + 0.65, p.z + 0.28);
+    hotori.arriveAction = () => finishDelivery(hotori);
+  };
+  say(hotori, '郵便受けに手紙が届いたよ', 3);
 }
+
+function deliverLetter(letter) {
+  deliveryQueue.push(letter);
+  pumpDeliveryQueue();
+}
+
 function finishDelivery(actor) {
+  if (!actor.delivering) return;
   const { letter, recipient } = actor.delivering;
   actor.delivering = null;
+  actor.carryingEnvelope = false;
   room.markLetterRead(letter.id);
   room.addDiary(`${letter.from}から${recipient.params.name}へ手紙が届いた。`);
-  say(recipient, 'ありがとう！', 4);
+  say(recipient, 'お手紙ありがとう！✉️', 4);
   recipient.jumpT = 0.6;
-  buildPot();
+  syncGardenAndDesk();
+
+  // 宛先が住人なら、少し読んでから短いお返事を手紙箱へ返す（往復の可視化）
+  if (recipient.kind === 'resident') {
+    setTimeout(() => {
+      const reply = room.addResidentReply(recipient.id, letter);
+      if (reply) {
+        say(recipient, 'お返事、手紙箱に置いたよ✉️', 4);
+        showToast(`${recipient.params.name}からお返事が届きました✉️`);
+        syncGardenAndDesk();
+      }
+    }, 1800);
+  }
+  pumpDeliveryQueue();
+}
+
+// ---------- あわいの非同期・虫眼鏡点検（仮置き改善メモ） ----------
+let awaiInspectLock = null;
+function scheduleAwaiInspection() {
+  if (awaiInspectLock) return;
+  const pending = room.uninspectedProposals();
+  if (!pending.length) return;
+  const targetProposal = pending[pending.length - 1];
+  const awai = residentActors.awai;
+  if (!renderer || !awai || awai.lying) {
+    // 3D非表示または就寝中は静かに非同期点検だけ完了させる
+    awaiInspectLock = targetProposal.id;
+    setTimeout(() => {
+      room.inspectProposal(targetProposal.id);
+      awaiInspectLock = null;
+      syncGardenAndDesk();
+    }, 900);
+    return;
+  }
+  awaiInspectLock = targetProposal.id;
+  awai.inspecting = true;
+  awai.target = clampToIsland(DESK_POS.x + 0.55, DESK_POS.z - 0.15);
+  say(awai, '机の仮置きメモを見にいきます🔍', 3);
+  awai.arriveAction = () => {
+    say(awai, `「${targetProposal.title}」を点検中…🔍`, 2.6);
+    setTimeout(() => {
+      const done = room.inspectProposal(targetProposal.id);
+      awai.inspecting = false;
+      awaiInspectLock = null;
+      if (done) {
+        say(awai, '点検メモを添えておきました🔍', 4);
+        showToast(`あわいが「${done.title}」に点検メモを添えました🔍`);
+      }
+      syncGardenAndDesk();
+      scheduleAwaiInspection();
+    }, 1600);
+  };
+}
+
+// ---------- 寄り合いと自律散開（収束と拡散の生活表現） ----------
+const pairCooldown = new Map();
+let socialCheckTimer = 0.8;
+let crowdCheckTimer = 2.5;
+let crowdStreak = 0;
+
+const GREET_LINES = [
+  ['おつかれさま🍵', 'ひと息つこうね'],
+  ['いい風だね🍃', '池のほとり、気持ちいいね'],
+  ['順調にいってる？', 'うん、落ち着いてるよ'],
+  ['庭の草花、元気だね🌱', 'いろんな彩りが増えたね'],
+];
+
+function updateSocialEcology(dt, nowSec) {
+  // 1. すれ違いの弱い共鳴（立ち止まって向き合い一言かわす）
+  socialCheckTimer -= dt;
+  if (socialCheckTimer <= 0) {
+    socialCheckTimer = 0.65;
+    for (let i = 0; i < actors.length; i++) {
+      const a = actors[i];
+      if (a.lying || a.delivering || a.inspecting || nowSec < a.socialPauseUntil || nowSec - a.lastSocialAt < 10) continue;
+      for (let j = i + 1; j < actors.length; j++) {
+        const b = actors[j];
+        if (b.lying || b.delivering || b.inspecting || nowSec < b.socialPauseUntil || nowSec - b.lastSocialAt < 10) continue;
+        const d = Math.hypot(a.group.position.x - b.group.position.x, a.group.position.z - b.group.position.z);
+        if (d > 1.05 || d < 0.2) continue;
+        const key = a.id < b.id ? `${a.id}:${b.id}` : `${b.id}:${a.id}`;
+        if (nowSec - (pairCooldown.get(key) || -99) < 26) continue;
+        pairCooldown.set(key, nowSec);
+        a.lastSocialAt = b.lastSocialAt = nowSec;
+        a.socialPauseUntil = b.socialPauseUntil = nowSec + 1.65;
+        a.socialFacePos = [b.group.position.x, b.group.position.z];
+        b.socialFacePos = [a.group.position.x, a.group.position.z];
+        a.jumpT = 0.26;
+        const pair = GREET_LINES[Math.floor(Math.random() * GREET_LINES.length)];
+        if (!a.speech || nowSec >= a.speechUntil) say(a, pair[0], 2.8);
+        if (!b.speech || nowSec >= b.speechUntil) setTimeout(() => say(b, pair[1], 2.8), 450);
+        break;
+      }
+    }
+  }
+
+  // 2. 過密回避・自律散開（3体以上が同じ場所に固まり続けたら各自の持ち場へ散る）
+  crowdCheckTimer -= dt;
+  if (crowdCheckTimer <= 0) {
+    crowdCheckTimer = 2.6;
+    let crowdedCluster = null;
+    for (const center of actors) {
+      if (center.lying) continue;
+      const near = actors.filter((o) => !o.lying
+        && Math.hypot(o.group.position.x - center.group.position.x, o.group.position.z - center.group.position.z) < 1.35);
+      if (near.length >= 3) { crowdedCluster = near; break; }
+    }
+    if (crowdedCluster) {
+      crowdStreak += 1;
+      if (crowdStreak >= 2) {
+        crowdStreak = 0;
+        crowdedCluster.forEach((a, idx) => {
+          if (a.delivering || a.inspecting || a.id === 'player') return;
+          const mode = a.kind === 'resident' ? residentMode(a.id) : null;
+          const base = mode && room.MODE_SPOTS[mode];
+          const angle = (idx / crowdedCluster.length) * Math.PI * 2 + Math.random() * 0.6;
+          a.target = base
+            ? clampToIsland(base[0] + Math.cos(angle) * 0.85, base[1] + Math.sin(angle) * 0.85)
+            : randomSpot();
+        });
+      }
+    } else {
+      crowdStreak = 0;
+    }
+  }
 }
 
 // ---------- カメラ（ドラッグ回転・ズーム・自動回転） ----------
@@ -725,7 +1085,7 @@ function bindControls(el) {
       && Math.hypot(e.clientX - downInfo.x, e.clientY - downInfo.y) < 7
       && performance.now() - downInfo.t < 400;
     pointers.delete(e.pointerId);
-    if (wasTap) tapGround(e);
+    if (wasTap) tapStage(e);
     downInfo = null;
   };
   el.addEventListener('pointerup', up);
@@ -737,25 +1097,98 @@ function bindControls(el) {
   }, { passive: false });
 }
 
+function activateTab(tabName) {
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
+  document.querySelectorAll('.tab-page').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
+}
+
 const raycaster = new THREE.Raycaster();
-function tapGround(e) {
+function showTapRing(x, z) {
+  tapRing.position.set(x, 0.04, z);
+  tapRing.scale.setScalar(0.5);
+  tapRing.visible = true;
+  tapRingT = 0;
+}
+
+function tapStage(e) {
   const rect = renderer.domElement.getBoundingClientRect();
   const ndc = new THREE.Vector2(
     ((e.clientX - rect.left) / rect.width) * 2 - 1,
     -((e.clientY - rect.top) / rect.height) * 2 + 1,
   );
   raycaster.setFromCamera(ndc, camera);
+
+  // 1. 住人・来訪者のタップ判定
+  const actorRoots = actors.filter((a) => a.id !== 'player').map((a) => a.group);
+  const actorHits = raycaster.intersectObjects(actorRoots, true);
+  if (actorHits.length) {
+    let node = actorHits[0].object;
+    while (node && !node.userData.actorId) node = node.parent;
+    const hitActor = node ? actorById(node.userData.actorId) : null;
+    if (hitActor) {
+      hitActor.jumpT = 0.42;
+      hitActor.socialFacePos = [player.group.position.x, player.group.position.z];
+      hitActor.socialPauseUntil = performance.now() / 1000 + 2.0;
+      if (hitActor.kind === 'resident') {
+        const r = room.getState().residents.find((x) => x.id === hitActor.id);
+        const label = r ? room.displayLabel(r.task_label) : '';
+        say(hitActor, label ? `${label}（${r.speech || 'よろしくね'}）` : (r?.speech || 'やっほー！'), 4.5);
+      } else {
+        say(hitActor, hitActor.params.phrase || `${hitActor.params.name}です！`, 4.5);
+      }
+      player.target = clampToIsland(hitActor.group.position.x + 0.72, hitActor.group.position.z + 0.45);
+      player.queue = [];
+      return;
+    }
+  }
+
+  // 2. 庭・郵便受け・机のタップ判定
+  const landmarkHits = raycaster.intersectObjects([potGroup, gardenFloraGroup, garden, mailbox, desk], true);
+  if (landmarkHits.length) {
+    let node = landmarkHits[0].object;
+    while (node && !node.userData.tapKind) node = node.parent;
+    const kind = node?.userData?.tapKind;
+    if (kind === 'garden') {
+      const stageLabel = room.POT_STAGE_LABELS[room.potGrowth()];
+      const div = room.gardenDiversity();
+      showToast(`🌱 季節の鉢: ${stageLabel} ／ 多様性の草花: ${div.count}種`);
+      if (residentActors.awai && !residentActors.awai.lying) {
+        say(residentActors.awai, `鉢は「${stageLabel}」、草花は${div.count}種育っています🌱`, 4);
+      }
+      player.target = clampToIsland(GARDEN_POS.x - 0.9, GARDEN_POS.z + 0.8);
+      return;
+    }
+    if (kind === 'mailbox') {
+      const unread = room.unreadCount();
+      activateTab('letters');
+      showToast(unread > 0 ? `📮 未読の手紙が ${unread} 通あります` : '📮 手紙箱を開きました');
+      player.target = clampToIsland(MAILBOX_POS.x - 0.75, MAILBOX_POS.z - 0.4);
+      return;
+    }
+    if (kind === 'desk') {
+      const w = room.deskWorkload();
+      activateTab('proposals');
+      showToast(w.hasProvisional ? '📋 机に仮置きの改善メモが載っています' : '📋 机の上は整理されています');
+      player.target = clampToIsland(DESK_POS.x + 0.7, DESK_POS.z + 0.55);
+      return;
+    }
+  }
+
+  // 3. 地面タップで自分のキャラが歩く
   const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const hit = new THREE.Vector3();
   if (raycaster.ray.intersectPlane(plane, hit)) {
-    player.target = clampToIsland(hit.x, hit.z);
+    const dest = clampToIsland(hit.x, hit.z);
+    player.target = dest;
     player.queue = [];
+    showTapRing(dest[0], dest[1]);
   }
 }
 
-// ---------- 時間帯（端末時刻で空と光が変わる） ----------
+// ---------- 時間帯（端末時刻＋プレビュー切替で空・光・池が変わる） ----------
+let timeOverride = 'auto';
+const OVERRIDE_HOURS = { morning: 7.5, noon: 12.5, dusk: 18.2, night: 22.0 };
 const DAY_KEYS = [
-  // hour, skyTop, skyBottom, sunColor, sunI, hemiI, night
   [0, '#16264a', '#33456e', '#c8d8f2', 0.25, 0.35, 1],
   [5, '#2c4470', '#7a7fa8', '#e8d8c8', 0.4, 0.45, 0.7],
   [7, '#7ab8e0', '#ffe3c2', '#ffd9a0', 1.2, 0.8, 0],
@@ -780,13 +1213,19 @@ function dayPalette(hour) {
 }
 function applyTimeOfDay() {
   const now = new Date();
-  const hour = now.getHours() + now.getMinutes() / 60;
+  const realHour = now.getHours() + now.getMinutes() / 60;
+  const hour = timeOverride === 'auto' ? realHour : OVERRIDE_HOURS[timeOverride];
   const pal = dayPalette(hour);
   skyUniforms.uTop.value.copy(pal.top);
   skyUniforms.uBottom.value.copy(pal.bottom);
   skyUniforms.uSunColor.value.copy(pal.sunColor);
   skyUniforms.uNight.value = pal.night;
-  // 太陽（夜は月）の方向: 6時東→18時西、夜は反対側を月が回る
+
+  // 池シェーダーにも空と光の色を連動させる
+  pondUniforms.uSkyColor.value.copy(pal.bottom);
+  pondUniforms.uSunColor.value.copy(pal.sunColor);
+  pondUniforms.uNight.value = pal.night;
+
   let ang = ((hour - 6) / 12) * Math.PI;
   if (Math.sin(ang) < 0) ang += Math.PI;
   const dir = new THREE.Vector3(Math.cos(ang), Math.max(Math.sin(ang), 0.15), 0.35).normalize();
@@ -796,15 +1235,23 @@ function applyTimeOfDay() {
   sun.intensity = pal.sunI;
   hemi.intensity = pal.hemiI;
   scene.fog.color.copy(pal.bottom);
-  windowLight.intensity = pal.night * 14;
+  windowLight.intensity = pal.night * (IS_MODERN_LIGHT ? 3.4 : 1.05);
   windowMat.color.set(pal.night > 0.4 ? 0xffd98a : 0xbfe3f2);
-  // パーティクル: 昼は花びら、夜は蛍
+
+  // 庭の灯りも夕方〜夜にほのかに灯る
+  const lanternActive = room.gardenDiversity().niches.lantern;
+  gardenLight.intensity = lanternActive ? Math.max(0, pal.night - 0.15) * (IS_MODERN_LIGHT ? 1.8 : 0.65) : 0;
+  if (lanternCoreMat) {
+    lanternCoreMat.color.set(pal.night > 0.3 ? 0xffdf8e : 0xf2ead8);
+  }
+
   particleMat.color.set(pal.night > 0.5 ? 0xd8f79a : 0xf7c8d8);
   particleMat.opacity = pal.night > 0.5 ? 0.95 : 0.8;
   const label = hour < 5 ? '深夜' : hour < 9 ? '朝' : hour < 16 ? '昼' : hour < 19 ? '夕方' : '夜';
-  const clockText = `${label} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const suffix = timeOverride === 'auto' ? '' : '（空プレビュー）';
+  const clockText = `${label} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}${suffix}`;
   if ($('#clock').textContent !== clockText) $('#clock').textContent = clockText;
-  return pal.night;
+  return { night: pal.night, hour };
 }
 
 // ---------- 生活アニメーション ----------
@@ -812,33 +1259,50 @@ function residentMode(id) {
   const r = room.getState().residents.find((x) => x.id === id);
   return r ? r.mode : 'waiting';
 }
-function updateActor(actor, dt, t, night) {
+function updateActor(actor, dt, t, night, nowSec) {
   const { group, parts } = actor;
-  // 寝る姿勢（夜＋sleeping/restingの住人）
   const mode = actor.kind === 'resident' ? residentMode(actor.id) : null;
-  actor.lying = mode === 'sleeping' || (mode === 'resting' && night > 0.6);
-  parts.body.rotation.x = THREE.MathUtils.lerp(parts.body.rotation.x, actor.lying ? -1.25 : 0, dt * 3);
-  parts.body.position.y = actor.lying ? 0.18 : 0;
+
+  // 寝る時はまず昼寝マットのそばまで歩いてから横になる（その場で倒れ込まない）
+  const wantsSleep = !actor.delivering && !actor.inspecting
+    && (mode === 'sleeping' || (mode === 'resting' && night > 0.6));
+  const napSpot = room.MODE_SPOTS.sleeping;
+  if (wantsSleep) {
+    const distToMat = Math.hypot(group.position.x - napSpot[0], group.position.z - napSpot[1]);
+    if (distToMat > 0.65) {
+      actor.lying = false;
+      if (!actor.target) actor.target = clampToIsland(napSpot[0] + (actor.phase % 0.4) - 0.2, napSpot[1]);
+    } else {
+      actor.lying = true;
+      actor.target = null;
+    }
+  } else {
+    actor.lying = false;
+  }
+
+  parts.body.rotation.x = THREE.MathUtils.lerp(parts.body.rotation.x, actor.lying ? -1.25 : 0, dt * 3.5);
+  if (actor.lying) {
+    parts.body.position.y = 0.18;
+    actor.sleepZTimer -= dt;
+    if (actor.sleepZTimer <= 0) {
+      actor.sleepZTimer = 7 + Math.random() * 6;
+      if (!actor.speech || nowSec >= actor.speechUntil) say(actor, 'すやすや…💤', 2.6);
+    }
+  }
 
   // 目標決定
   if (!actor.target && actor.queue.length) {
-    const next = actor.queue.shift();
-    if (next === null && actor.delivering) {
-      const p = actor.delivering.recipient.group.position;
-      actor.target = clampToIsland(p.x + 0.7, p.z + 0.3);
-      actor.arriveAction = () => finishDelivery(actor);
-    } else {
-      actor.target = next;
-    }
+    actor.target = actor.queue.shift();
   }
-  if (!actor.target && !actor.lying) {
+  const socialPaused = nowSec < actor.socialPauseUntil;
+  if (!actor.target && !actor.lying && !wantsSleep && !actor.delivering && !actor.inspecting && !socialPaused) {
     actor.idleTimer -= dt;
     if (actor.idleTimer <= 0) {
-      actor.idleTimer = 3 + Math.random() * 5;
+      actor.idleTimer = 3.2 + Math.random() * 5;
       if (actor.kind === 'resident') {
         const spot = room.MODE_SPOTS[mode];
         actor.target = spot
-          ? clampToIsland(spot[0] + (Math.random() - 0.5) * 0.7, spot[1] + (Math.random() - 0.5) * 0.7)
+          ? clampToIsland(spot[0] + (Math.random() - 0.5) * 0.75, spot[1] + (Math.random() - 0.5) * 0.75)
           : randomSpot();
       } else if (Math.random() < 0.55) {
         actor.target = randomSpot();
@@ -848,13 +1312,21 @@ function updateActor(actor, dt, t, night) {
     }
   }
 
-  // 歩行
+  // 歩行（すれ違い挨拶中は一時停止して相手の方を向く）
   let walking = false;
-  if (actor.target && !actor.lying) {
+  if (socialPaused && actor.socialFacePos && !actor.lying) {
+    const fx = actor.socialFacePos[0] - group.position.x;
+    const fz = actor.socialFacePos[1] - group.position.z;
+    const targetRot = Math.atan2(fx, fz);
+    let diff = targetRot - group.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    group.rotation.y += diff * Math.min(1, dt * 8);
+  } else if (actor.target && !actor.lying) {
     const dx = actor.target[0] - group.position.x;
     const dz = actor.target[1] - group.position.z;
     const dist = Math.hypot(dx, dz);
-    const speed = SPEED[actor.params.personality] || 0.6;
+    const speed = (SPEED[actor.params.personality] || 0.6) * (actor.delivering ? 1.15 : 1);
     if (dist < 0.08) {
       actor.target = null;
       if (actor.arriveAction) { const fn = actor.arriveAction; actor.arriveAction = null; fn(); }
@@ -871,7 +1343,20 @@ function updateActor(actor, dt, t, night) {
     }
   }
 
-  // 仕草: 歩行の上下動・腕振り、待機の呼吸、伸び、跳ね
+  // モード別の手持ち小道具の表示切替
+  const { props } = parts;
+  if (props) {
+    const showEnv = !!actor.carryingEnvelope || (mode === 'mailing' && !actor.lying);
+    const showMag = !showEnv && !actor.lying && (!!actor.inspecting || mode === 'auditing');
+    const showBook = !showEnv && !showMag && !actor.lying && !walking && mode === 'researching';
+    const showTea = !showEnv && !showMag && !actor.lying && !walking && mode === 'waiting';
+    props.envelope.visible = showEnv;
+    props.magnifier.visible = showMag;
+    props.book.visible = showBook;
+    props.teacup.visible = showTea;
+  }
+
+  // 仕草: 歩行の上下動・腕振り、モード別の手仕事（カタカタ・お茶・読書・虫眼鏡）、跳ね
   const bob = walking ? Math.abs(Math.sin(t * 9 + actor.phase)) * 0.07 : Math.sin(t * 1.8 + actor.phase) * 0.015;
   let jump = 0;
   if (actor.jumpT > 0) {
@@ -879,22 +1364,89 @@ function updateActor(actor, dt, t, night) {
     jump = Math.sin(Math.max(actor.jumpT, 0) / 0.6 * Math.PI) * 0.22;
   }
   if (!actor.lying) parts.body.position.y = bob + jump;
+
   const swing = walking ? Math.sin(t * 9 + actor.phase) * 0.65 : Math.sin(t * 1.8 + actor.phase) * 0.06;
-  parts.armL.rotation.x = swing;
-  parts.armR.rotation.x = -swing;
+  if (!walking && !actor.lying && mode === 'reviewing') {
+    // 机でカタカタ確認作業
+    parts.armL.rotation.x = -0.55 + Math.sin(t * 14 + actor.phase) * 0.12;
+    parts.armR.rotation.x = -0.55 + Math.cos(t * 14 + actor.phase) * 0.12;
+  } else if (!walking && !actor.lying && mode === 'researching') {
+    // 本を両手で支えてページを読む
+    parts.armL.rotation.x = -0.62;
+    parts.armR.rotation.x = -0.62;
+  } else if (!walking && !actor.lying && (actor.inspecting || mode === 'auditing')) {
+    // 虫眼鏡を構えて覗き込む
+    parts.armL.rotation.x = swing;
+    parts.armR.rotation.x = -0.88 + Math.sin(t * 2.4 + actor.phase) * 0.08;
+  } else if (!walking && !actor.lying && mode === 'waiting') {
+    // 湯呑みを持ってときどき一口飲む
+    const sip = Math.max(0, Math.sin(t * 0.7 + actor.phase));
+    parts.armL.rotation.x = swing;
+    parts.armR.rotation.x = -0.52 - Math.pow(sip, 4) * 0.42;
+  } else {
+    parts.armL.rotation.x = swing;
+    parts.armR.rotation.x = actor.carryingEnvelope ? -0.58 : -swing;
+  }
+
   if (mode === 'celebrating' && !walking) {
     parts.armL.rotation.z = 2.6; parts.armR.rotation.z = -2.6;
   } else {
     parts.armL.rotation.z = 0.12; parts.armR.rotation.z = -0.12;
   }
+
+  const drowsyNod = (!walking && !actor.lying && mode === 'waiting')
+    ? Math.max(0, Math.sin(t * 0.85 + actor.phase)) * 0.14
+    : 0;
+  parts.head.rotation.x = drowsyNod;
   parts.head.rotation.z = Math.sin(t * 0.9 + actor.phase) * 0.05;
-  parts.head.rotation.y = walking ? 0 : Math.sin(t * 0.5 + actor.phase) * 0.35;
+  parts.head.rotation.y = walking || socialPaused ? 0 : Math.sin(t * 0.5 + actor.phase) * 0.35;
 
   // 瞬き
   actor.blinkTimer -= dt;
   const blink = actor.blinkTimer < 0.12;
   if (actor.blinkTimer <= 0) actor.blinkTimer = 1.6 + Math.random() * 3;
   for (const eye of parts.eyes) eye.scale.y = blink || actor.lying ? 0.12 : 1.15;
+}
+
+function updateAmbientSteam(dt, t, night) {
+  const high = quality === 'high';
+  // 煙突の煙（夕方〜夜、高画質のみ）
+  const smokeStrength = high ? THREE.MathUtils.clamp((night - 0.15) * 1.3, 0, 1) : 0;
+  for (const p of chimneyPuffs) {
+    if (smokeStrength <= 0.01) { p.mesh.visible = false; continue; }
+    p.mesh.visible = true;
+    const cycle = (t * 0.28 + p.seed) % 1;
+    p.mesh.position.set(
+      -0.48 + Math.sin(t * 0.9 + p.seed * 6) * 0.08 + cycle * 0.18,
+      2.32 + cycle * 0.95,
+      -0.22 + Math.cos(t * 0.7 + p.seed * 5) * 0.06,
+    );
+    p.mesh.scale.setScalar(0.65 + cycle * 1.1);
+    p.mat.opacity = Math.sin(cycle * Math.PI) * 0.42 * smokeStrength;
+  }
+  // ちゃぶ台の湯気（高画質のみ）
+  for (const s of teaSteamPuffs) {
+    if (!high) { s.mesh.visible = false; continue; }
+    s.mesh.visible = true;
+    const cycle = (t * 0.45 + s.seed) % 1;
+    s.mesh.position.set(
+      s.cup[0] + Math.sin(t * 1.8 + s.seed * 9) * 0.025,
+      0.46 + cycle * 0.28,
+      s.cup[1],
+    );
+    s.mesh.scale.setScalar(0.6 + cycle * 0.8);
+    s.mat.opacity = Math.sin(cycle * Math.PI) * 0.34;
+  }
+  // タップ波紋リング
+  if (tapRing.visible) {
+    tapRingT += dt * 2.1;
+    if (tapRingT >= 1) {
+      tapRing.visible = false;
+    } else {
+      tapRing.scale.setScalar(0.45 + tapRingT * 1.35);
+      tapRingMat.opacity = (1 - tapRingT) * 0.75;
+    }
+  }
 }
 
 const bubbleV = new THREE.Vector3();
@@ -906,7 +1458,7 @@ function updateBubbles(nowSec) {
     actor.bubble.style.display = show ? '' : 'none';
     if (!show) continue;
     bubbleV.copy(actor.group.position);
-    bubbleV.y += 1.55 * actor.params.height;
+    bubbleV.y += (actor.lying ? 0.85 : 1.55) * actor.params.height;
     bubbleV.project(camera);
     if (bubbleV.z > 1) { actor.bubble.style.display = 'none'; continue; }
     actor.bubble.style.left = `${(bubbleV.x * 0.5 + 0.5) * w}px`;
@@ -924,18 +1476,22 @@ function updateBubbles(nowSec) {
 }
 
 let quality = 'high';
+const clock = new THREE.Clock();
+
 function animate() {
   requestAnimationFrame(animate);
   if (!renderer) return;
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
+  const nowSec = performance.now() / 1000;
   uTime.value = t;
-  const night = applyTimeOfDay();
+  const { night } = applyTimeOfDay();
 
-  for (const actor of [...actors]) updateActor(actor, dt, t, night);
+  updateSocialEcology(dt, nowSec);
+  for (const actor of [...actors]) updateActor(actor, dt, t, night, nowSec);
   updateCrabs(dt, t);
+  updateAmbientSteam(dt, t, night);
 
-  // パーティクル漂い
   if (particles.visible) {
     const pos = particleGeo.attributes.position;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
@@ -951,7 +1507,6 @@ function animate() {
   }
   mailFlag.rotation.z = room.unreadCount() > 0 ? -0.15 : 1.25;
 
-  // カメラ
   if ($('#toggle-rotate').checked && performance.now() - cam.lastTouch > 4000) {
     cam.theta += dt * 0.05;
   }
@@ -961,10 +1516,9 @@ function animate() {
     Math.cos(cam.theta) * Math.sin(cam.phi) * cam.radius,
   );
   camera.lookAt(0, 0.7, 0);
-  updateBubbles(performance.now() / 1000);
+  updateBubbles(nowSec);
   renderer.render(scene, camera);
 }
-const clock = new THREE.Clock();
 
 function resize() {
   if (!renderer) return;
@@ -983,6 +1537,8 @@ if (renderer) {
   window.addEventListener('resize', resize);
   resize();
   animate();
+} else {
+  applyTimeOfDay();
 }
 
 // ---------- UI配線 ----------
@@ -997,19 +1553,35 @@ function fmtTime(iso) {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-// タブ
 for (const btn of document.querySelectorAll('#tabs button')) {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === btn));
-    document.querySelectorAll('.tab-page').forEach((p) =>
-      p.classList.toggle('active', p.id === `tab-${btn.dataset.tab}`));
-  });
+  btn.addEventListener('click', () => activateTab(btn.dataset.tab));
+}
+
+const NICHE_LABELS = {
+  clover: 'クローバー',
+  bellflower: 'つり鐘草',
+  mushroom: '小きのこ',
+  dandelion: '綿毛草',
+  pebbles: '苔石',
+  lantern: '庭あかり',
+};
+
+function renderGardenStatus() {
+  const boxEl = $('#garden-status');
+  if (!boxEl) return;
+  const stage = room.POT_STAGE_LABELS[room.potGrowth()];
+  const div = room.gardenDiversity();
+  const names = div.active.map((k) => NICHE_LABELS[k]).filter(Boolean);
+  boxEl.textContent = names.length
+    ? `🌱 庭の育ち: 季節の鉢「${stage}」 ／ 草花の彩り ${div.count}種（${names.join('・')}）`
+    : `🌱 庭の育ち: 季節の鉢「${stage}」 ／ 手紙や日記、来訪でいろんな草花が芽吹きます`;
 }
 
 // 住人カード
 function renderResidents() {
+  renderGardenStatus();
   const list = $('#resident-list');
-  if (list.contains(document.activeElement)) return; // 入力中は描き直さない
+  if (list.contains(document.activeElement)) return;
   list.innerHTML = '';
   for (const r of room.getState().residents) {
     const card = el('div', 'resident-card');
@@ -1025,7 +1597,11 @@ function renderResidents() {
     modeSel.addEventListener('change', () => {
       room.updateResident(r.id, { mode: modeSel.value });
       const actor = residentActors[r.id];
-      if (actor) { actor.target = null; actor.idleTimer = 0; }
+      if (actor && !actor.delivering && !actor.inspecting) {
+        actor.target = null;
+        actor.idleTimer = 0;
+      }
+      syncGardenAndDesk();
     });
     modeLabel.append(modeSel);
     const taskLabel = el('label', null, '作業ラベル（リポジトリ名・PR番号可）');
@@ -1062,18 +1638,23 @@ function renderGuests() {
   for (const g of guests) {
     const card = el('div', 'resident-card');
     card.append(el('h3', null, g.params.name));
-    card.append(el('div', 'role', g.living ? '島に住んでいます' : '来訪中（次回は表示されません）'));
+    card.append(el('div', 'role', g.living ? '島に住んでいます（次回も残ります）' : '遊びに来ています（次回は表示されません）'));
     const actions = el('div', 'entry-actions');
     const liveBtn = el('button', null, g.living ? '住まいを解く' : '住まわせる');
+    liveBtn.type = 'button';
     liveBtn.addEventListener('click', () => {
-      room.setGuestLiving(g.id, !g.living);
-      if (!g.living) spawnGuest(g);
+      const nextLiving = !g.living;
+      room.setGuestLiving(g.id, nextLiving);
+      if (nextLiving && renderer) spawnGuest(g);
+      showToast(nextLiving ? `${g.params.name}が島の住人になりました🏡` : `${g.params.name}を来訪中扱いに戻しました`);
     });
     const byeBtn = el('button', null, 'お別れする');
+    byeBtn.type = 'button';
     byeBtn.addEventListener('click', () => {
       const actor = actorById(`guest-${g.id}`);
       if (actor) removeActor(actor);
       room.removeGuest(g.id);
+      syncGardenAndDesk();
     });
     actions.append(liveBtn, byeBtn);
     card.append(actions);
@@ -1096,7 +1677,7 @@ $('#diary-form').addEventListener('submit', (e) => {
   const input = $('#diary-input');
   if (room.addDiary(input.value)) {
     input.value = '';
-    buildPot(); // 日記が増えると鉢が育つ
+    syncGardenAndDesk();
   }
 });
 
@@ -1118,19 +1699,27 @@ function renderLetters() {
   list.innerHTML = '';
   const names = Object.fromEntries(room.getState().residents.map((r) => [r.id, r.name]));
   for (const letter of room.getState().letters) {
-    const li = el('li', letter.read ? '' : 'unread');
+    const cls = letter.isReply ? 'reply' : (letter.read ? '' : 'unread');
+    const li = el('li', cls);
+    const bodyRow = el('div');
+    if (letter.isReply) {
+      bodyRow.append(el('span', 'chip chip-reply', '↩ お返事'));
+    }
+    bodyRow.append(document.createTextNode(letter.body));
     li.append(
-      el('div', null, letter.body),
-      el('div', 'meta', `${letter.from} → ${names[letter.to] || letter.to} ／ ${fmtTime(letter.at)}${letter.read ? '' : ' ／ 未読'}`),
+      bodyRow,
+      el('div', 'meta', `${letter.from} → ${names[letter.to] || letter.to} ／ ${fmtTime(letter.at)}${letter.read || letter.isReply ? '' : ' ／ 配達待ち'}`),
     );
     const actions = el('div', 'entry-actions');
-    if (!letter.read) {
+    if (!letter.read && !letter.isReply) {
       const readBtn = el('button', null, '読んだ');
-      readBtn.addEventListener('click', () => room.markLetterRead(letter.id));
+      readBtn.type = 'button';
+      readBtn.addEventListener('click', () => { room.markLetterRead(letter.id); syncGardenAndDesk(); });
       actions.append(readBtn);
     }
     const delBtn = el('button', null, '消す');
-    delBtn.addEventListener('click', () => room.deleteLetter(letter.id));
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', () => { room.deleteLetter(letter.id); syncGardenAndDesk(); });
     actions.append(delBtn);
     li.append(actions);
     list.append(li);
@@ -1145,22 +1734,29 @@ $('#letter-form').addEventListener('submit', (e) => {
   });
   if (letter) {
     $('#letter-body').value = '';
-    buildPot(); // 手紙が届くと鉢が育つ
-    if (renderer) deliverLetter(letter);
-    else room.markLetterRead(letter.id);
+    syncGardenAndDesk();
+    if (renderer) {
+      deliverLetter(letter);
+    } else {
+      room.markLetterRead(letter.id);
+      room.addResidentReply(letter.to, letter);
+      syncGardenAndDesk();
+    }
   }
 });
 $('#card-import-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const params = decodeCard($('#card-import').value);
   if (!params) {
-    alert('キャラカードのコードが読めませんでした。MUSETOWN1. で始まるコードを貼ってください。');
+    showToast('キャラカードのコードが読めませんでした（MUSETOWN1. で始まるコードを貼ってください）', 4200);
     return;
   }
   const guest = room.addGuest(params);
   $('#card-import').value = '';
   if (renderer) spawnGuest(guest);
   room.addDiary(`${params.name}が島に来訪した。`);
+  showToast(`${params.name}が島にやってきました！`);
+  syncGardenAndDesk();
 });
 
 // 友達掲示板（オプトイン登録。公式な友達検索ではない）
@@ -1174,6 +1770,23 @@ function inviteFriendToIsland(card) {
   if (renderer) {
     const actor = spawnGuest(guest);
     say(actor, card.params.phrase || card.intro || `${card.museName}です、よろしくね`, 6);
+  }
+  showToast(`${card.museName}を島に呼びました🏡`);
+  syncGardenAndDesk();
+}
+
+function copyTextWithFallback(text, textareaEl) {
+  if (textareaEl) {
+    textareaEl.hidden = false;
+    textareaEl.value = text;
+    textareaEl.select();
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {
+      try { document.execCommand('copy'); } catch { /* 無視 */ }
+    });
+  } else {
+    try { document.execCommand('copy'); } catch { /* 無視 */ }
   }
 }
 
@@ -1237,25 +1850,23 @@ function renderFriendList() {
     }
     const actions = el('div', 'entry-actions');
     const inviteBtn = el('button', null, '島に呼ぶ');
+    inviteBtn.type = 'button';
     inviteBtn.addEventListener('click', () => inviteFriendToIsland(card));
     const copyBtn = el('button', null, 'キャラカードをコピー');
+    copyBtn.type = 'button';
     copyBtn.addEventListener('click', () => {
       const code = friends.cardCode(card);
-      const out = $('#friend-code-output');
-      out.hidden = false;
-      out.value = code;
-      out.select();
-      if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
+      copyTextWithFallback(code, $('#friend-code-output'));
       copyBtn.textContent = 'コピーしました';
       setTimeout(() => { copyBtn.textContent = 'キャラカードをコピー'; }, 1600);
     });
     actions.append(inviteBtn, copyBtn);
     if (card.mine) {
       const removeBtn = el('button', null, '取り下げる');
-      removeBtn.addEventListener('click', () => {
-        if (confirm(`「${card.museName}」のカードを掲示板から取り下げますか？`)) {
-          friends.removeCard(card.id);
-        }
+      removeBtn.type = 'button';
+      bindTwoStepConfirm(removeBtn, 'もう一度押すと取り下げ', () => {
+        friends.removeCard(card.id);
+        showToast(`「${card.museName}」のカードを取り下げました`);
       });
       actions.append(removeBtn);
     }
@@ -1266,7 +1877,7 @@ function renderFriendList() {
 
 function renderFriendFormOptions() {
   const sel = $('#friend-source');
-  if (document.activeElement === sel) return; // 選択中は描き直さない
+  if (document.activeElement === sel) return;
   const prev = sel.value;
   sel.innerHTML = '';
   const current = el('option', null, `いまの自分のキャラ（${playerParams.name}）`);
@@ -1296,7 +1907,7 @@ $('#friend-form').addEventListener('submit', (e) => {
     ? loadSlots()[Number(source.slice(5))]
     : playerParams;
   if (!params) {
-    alert('登録に使うキャラが見つかりませんでした。キャラ作成タブで作ってください。');
+    showToast('登録に使うキャラが見つかりませんでした。キャラ作成タブで作ってください');
     return;
   }
   const card = friends.addCard({
@@ -1308,7 +1919,7 @@ $('#friend-form').addEventListener('submit', (e) => {
     params,
   });
   if (!card) {
-    alert('登録できませんでした。Museの名前を入れてください。');
+    showToast('Museの名前を入れてください');
     return;
   }
   $('#friend-intro').value = '';
@@ -1316,6 +1927,7 @@ $('#friend-form').addEventListener('submit', (e) => {
   $('#friend-contact').value = '';
   $('#friend-search').value = '';
   room.addDiary(`${card.museName}が友達掲示板に登録した。`);
+  showToast(`「${card.museName}」を友達掲示板に登録しました`);
 });
 friends.subscribe(renderFriends);
 
@@ -1374,6 +1986,7 @@ function renderCreator() {
       });
       if (renderer) rebuildPlayer();
       else savePlayer(playerParams);
+      renderFriendFormOptions();
     });
     row.append(input);
     wrap.append(row);
@@ -1387,20 +2000,27 @@ function renderSlots() {
     const row = el('div', 'slot');
     row.append(el('span', null, slot ? `スロット${i + 1}: ${slot.name}` : `スロット${i + 1}: （空）`));
     const saveBtn = el('button', null, '保存');
-    saveBtn.addEventListener('click', () => { saveSlot(i, playerParams); renderSlots(); });
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', () => {
+      saveSlot(i, playerParams);
+      renderSlots();
+      showToast(`スロット${i + 1}に保存しました`);
+    });
     row.append(saveBtn);
     if (slot) {
       const loadBtn = el('button', null, '呼び出す');
+      loadBtn.type = 'button';
       loadBtn.addEventListener('click', () => {
         playerParams = sanitizeParams(slot);
         if (renderer) rebuildPlayer(); else savePlayer(playerParams);
         renderCreator();
+        showToast(`「${playerParams.name}」を呼び出しました`);
       });
       row.append(loadBtn);
     }
     list.append(row);
   });
-  renderFriendFormOptions(); // 掲示板の登録フォームの選択肢も合わせる
+  renderFriendFormOptions();
 }
 $('#creator-random').addEventListener('click', () => {
   playerParams = { ...randomParams(), name: playerParams.name };
@@ -1409,30 +2029,48 @@ $('#creator-random').addEventListener('click', () => {
 });
 $('#creator-export').addEventListener('click', () => {
   const code = encodeCard(playerParams);
-  const area = $('#card-export');
-  area.value = code;
-  area.select();
-  if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
+  copyTextWithFallback(code, $('#card-export'));
+  showToast('キャラカードのコードを書き出しました');
 });
 
-// 改善メモ
+// 改善メモ（仮置き栞 → あわいの虫眼鏡点検 → 採用/見送り）
 const STATUS_LABELS = { proposed: '提案中', adopted: '採用', shelved: '見送り' };
 function renderProposals() {
   const list = $('#proposal-list');
   list.innerHTML = '';
   for (const p of room.getState().proposals) {
     const li = el('li');
+    const titleRow = el('div');
+    if (p.status === 'proposed' && !p.inspected) {
+      titleRow.append(el('span', 'chip chip-provisional', '📌 仮置き・点検待ち'));
+    } else if (p.status === 'proposed' && p.inspected) {
+      titleRow.append(el('span', 'chip chip-inspected', '🔍 点検済み'));
+    }
+    titleRow.append(document.createTextNode(`${p.title}（${STATUS_LABELS[p.status]}）`));
     li.append(
-      el('div', null, `${p.title}（${STATUS_LABELS[p.status]}）`),
+      titleRow,
       ...(p.body ? [el('div', null, p.body)] : []),
+      ...(p.inspectionNote ? [el('div', 'audit-note', p.inspectionNote)] : []),
       el('div', 'meta', `${p.from} ／ ${fmtTime(p.at)}`),
     );
     if (p.status === 'proposed') {
       const actions = el('div', 'entry-actions');
       const adoptBtn = el('button', null, '採用する');
-      adoptBtn.addEventListener('click', () => { room.setProposalStatus(p.id, 'adopted'); buildPot(); });
+      adoptBtn.type = 'button';
+      adoptBtn.addEventListener('click', () => {
+        room.setProposalStatus(p.id, 'adopted');
+        syncGardenAndDesk();
+        if (residentActors.hotori) {
+          residentActors.hotori.jumpT = 0.5;
+          say(residentActors.hotori, `「${p.title}」を採用したよ！`, 4);
+        }
+      });
       const shelveBtn = el('button', null, '見送る');
-      shelveBtn.addEventListener('click', () => room.setProposalStatus(p.id, 'shelved'));
+      shelveBtn.type = 'button';
+      shelveBtn.addEventListener('click', () => {
+        room.setProposalStatus(p.id, 'shelved');
+        syncGardenAndDesk();
+      });
       actions.append(adoptBtn, shelveBtn);
       li.append(actions);
     }
@@ -1446,7 +2084,13 @@ $('#proposal-form').addEventListener('submit', (e) => {
     title: $('#proposal-title').value,
     body: $('#proposal-body').value,
   });
-  if (p) { $('#proposal-title').value = ''; $('#proposal-body').value = ''; }
+  if (p) {
+    $('#proposal-title').value = '';
+    $('#proposal-body').value = '';
+    syncGardenAndDesk();
+    showToast('机に仮置きメモを置きました。あわいが虫眼鏡で見に行きます🔍');
+    scheduleAwaiInspection();
+  }
 });
 
 // 育ちの記録
@@ -1459,12 +2103,13 @@ function renderHistory() {
     list.append(li);
   }
 }
+
 // カニ撒き散らしボタン（おひたしの提案）
 $('#crab-button').addEventListener('click', () => {
-  const result = room.addCrab(); // 日記と保存はroom.js側。renderAll経由でsyncCrabsも走る
+  const result = room.addCrab();
+  syncGardenAndDesk();
   const ohitashi = residentActors.ohitashi;
   if (result.capped) {
-    // 上限: 一番古いカニが海へ帰り、帰り着いたら新しいカニが来る
     const oldest = crabs.find((c) => !c.leaving);
     if (oldest) {
       oldest.leaving = true;
@@ -1482,32 +2127,62 @@ $('#crab-button').addEventListener('click', () => {
   }
 });
 
-$('#reset-all').addEventListener('click', () => {
-  if (!confirm('このブラウザに保存した住人の編集・手紙・日記・友達掲示板の登録・カニなどを消して、作例に戻しますか？')) return;
+// 作例リセット（3D上の来訪者・配達状態・住人位置もきれいに戻す）
+bindTwoStepConfirm($('#reset-all'), 'もう一度押すと作例に戻します', () => {
+  deliveryQueue.length = 0;
+  awaiInspectLock = null;
+  for (const a of [...actors]) {
+    if (a.kind === 'guest') removeActor(a);
+  }
   room.resetAll();
   friends.resetFriends();
-  buildPot();
+  for (const r of room.getState().residents) {
+    const actor = residentActors[r.id];
+    const spot = room.MODE_SPOTS[r.mode] || [0, 0];
+    if (actor) {
+      actor.delivering = null;
+      actor.carryingEnvelope = false;
+      actor.inspecting = false;
+      actor.arriveAction = null;
+      actor.target = null;
+      actor.lying = false;
+      actor.group.position.set(spot[0], 0, spot[1]);
+    }
+  }
+  syncGardenAndDesk();
+  showToast('島の保存データを消して、最初の作例に戻しました🏡');
 });
 
 // トグル類
 const abstractToggle = $('#toggle-abstract');
 abstractToggle.checked = room.getState().abstractMode;
 abstractToggle.addEventListener('change', () => room.setAbstractMode(abstractToggle.checked));
+
+$('#select-time').addEventListener('change', (e) => {
+  timeOverride = e.target.value;
+  applyTimeOfDay();
+});
+
 $('#select-quality').addEventListener('change', (e) => {
   quality = e.target.value;
   const light = quality === 'light';
-  skyUniforms.uQuality.value = light ? 0 : 1;
+  uQuality.value = light ? 0 : 1;
   particles.visible = !light;
   if (renderer) {
     renderer.shadowMap.enabled = !light;
-    scene.traverse((obj) => { if (obj.material) obj.material.needsUpdate = true; });
+    scene.traverse((obj) => {
+      if (!obj.material) return;
+      if (Array.isArray(obj.material)) obj.material.forEach((m) => { m.needsUpdate = true; });
+      else obj.material.needsUpdate = true;
+    });
     resize();
   }
 });
 
-// 状態が変わったらパネルを描き直す
+// 状態が変わったらパネルと3D小物を同期する
 function renderAll() {
   syncCrabs();
+  syncGardenAndDesk();
   renderResidents();
   renderDiary();
   renderLetters();
@@ -1518,13 +2193,14 @@ function renderAll() {
 room.subscribe(renderAll);
 renderCreator();
 renderAll();
+scheduleAwaiInspection();
 
 // 住人の吹き出しをときどき出す（実況の一行）
 setInterval(() => {
   const state = room.getState();
   const r = state.residents[Math.floor(Math.random() * state.residents.length)];
   const actor = residentActors[r.id];
-  if (!actor || actor.lying) return;
+  if (!actor || actor.lying || actor.delivering || actor.inspecting) return;
   const label = room.displayLabel(r.task_label);
   say(actor, Math.random() < 0.5 && label ? label : r.speech, 4);
 }, 9000);

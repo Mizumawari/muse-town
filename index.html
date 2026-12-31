@@ -19,6 +19,15 @@
   <h1>🏡 ほとりの部屋</h1>
   <div id="clock" aria-label="島の時刻"></div>
   <div class="toggles">
+    <label>空
+      <select id="select-time" aria-label="空の時間帯プレビュー">
+        <option value="auto" selected>いま（実時刻）</option>
+        <option value="morning">朝</option>
+        <option value="noon">昼</option>
+        <option value="dusk">夕方</option>
+        <option value="night">夜</option>
+      </select>
+    </label>
     <label><input type="checkbox" id="toggle-abstract"> 抽象化モード</label>
     <label><input type="checkbox" id="toggle-rotate" checked> 自動回転</label>
     <label>画質
@@ -34,7 +43,8 @@
   <section id="stage" aria-label="島の様子">
     <div id="canvas-wrap"></div>
     <div id="bubbles"></div>
-    <div id="stage-hint">ドラッグで回転 ／ ホイール・ピンチでズーム ／ 地面タップで自分のキャラが歩きます</div>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+    <div id="stage-hint">ドラッグで回転 ／ ホイール・ピンチでズーム ／ 住人・庭・郵便受け・地面をタップできます</div>
     <button id="crab-button" type="button" title="おひたしの提案。押すたびに小さなカニが1匹増えます（上限12匹）">🦀 カニ撒き散らし <span id="crab-count"></span></button>
     <div id="webgl-fallback" hidden>
       <p>この端末では3D表示が使えませんでした。下のパネルで住人の様子・日記・手紙箱は見られます。</p>
@@ -54,6 +64,7 @@
 
     <section id="tab-residents" class="tab-page active">
       <p class="note">住人の「いま」を編集できます。作業ラベルには自分のリポジトリ名やPR番号を入れられます（例: <code>my-project #12 を確認中</code>）。抽象化モードONで隠れます。</p>
+      <div id="garden-status" class="garden-box"></div>
       <div id="resident-list"></div>
       <div id="guest-area"></div>
     </section>
@@ -67,7 +78,7 @@
     </section>
 
     <section id="tab-letters" class="tab-page">
-      <p class="note">手紙を置くと、ほとりが運んで宛先が反応します。キャラカードのコードを貼ると、そのキャラが島に来訪します。</p>
+      <p class="note">手紙を置くと、ほとりが封筒を運んで宛先からお返事が返ってきます。キャラカードのコードを貼ると、そのキャラが島に来訪します。</p>
       <form id="letter-form">
         <select id="letter-to" aria-label="宛先"></select>
         <input id="letter-from" type="text" maxlength="24" placeholder="差出人の名前" value="あなた">
@@ -118,7 +129,7 @@
     </section>
 
     <section id="tab-proposals" class="tab-page">
-      <p class="note">「こんな家具がほしい」「この仕草を足したい」などの改善メモ。採用にすると育ちの記録に残ります。</p>
+      <p class="note">「こんな家具がほしい」「この仕草を足したい」などの改善メモ。まず仮置きとして机にのり、あわいが虫眼鏡で点検メモを添えます。採用にすると育ちの記録に残ります。</p>
       <form id="proposal-form">
         <input id="proposal-from" type="text" maxlength="24" placeholder="提案者の名前" value="あなた">
         <input id="proposal-title" type="text" maxlength="60" placeholder="提案の題名" required>

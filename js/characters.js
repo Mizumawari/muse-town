@@ -215,10 +215,11 @@ export function makeMaterial(THREE, colorHex, { rim = 0.35, map = null, vertexCo
 }
 
 function patternTexture(THREE, baseColor, pattern) {
-  if (pattern === 'plain') return null;
+  if (pattern === 'plain' || typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const ctx = c.getContext('2d');
+  if (!ctx) return null;
   ctx.fillStyle = baseColor;
   ctx.fillRect(0, 0, 128, 128);
   ctx.fillStyle = 'rgba(255,255,255,0.55)';
@@ -268,6 +269,59 @@ function mesh(THREE, geometry, material, x = 0, y = 0, z = 0) {
   m.position.set(x, y, z);
   m.castShadow = true;
   return m;
+}
+
+// モード別の手持ち小道具（封筒・湯呑み・本・虫眼鏡）。普段は非表示で切替時に再生成しない。
+function buildModeProps(THREE, armR, body, accentHex) {
+  // 手紙の封筒（配達中 / mailing）
+  const envelope = new THREE.Group();
+  envelope.position.set(0.03, -0.31, 0.13);
+  envelope.rotation.set(-0.35, 0.2, 0.15);
+  envelope.add(mesh(THREE, new THREE.BoxGeometry(0.22, 0.15, 0.025), makeMaterial(THREE, '#fffdf5')));
+  envelope.add(mesh(THREE, new THREE.SphereGeometry(0.028, 10, 8), makeMaterial(THREE, '#e86a6a'), 0, 0, 0.018));
+  envelope.visible = false;
+  armR.add(envelope);
+
+  // 湯呑み（待ち時間・お茶 / waiting）
+  const teacup = new THREE.Group();
+  teacup.position.set(-0.03, -0.30, 0.14);
+  teacup.add(mesh(THREE, new THREE.CylinderGeometry(0.065, 0.052, 0.09, 14), makeMaterial(THREE, '#fffdf8')));
+  teacup.add(mesh(THREE, new THREE.CylinderGeometry(0.054, 0.054, 0.016, 14), makeMaterial(THREE, '#7fae5a'), 0, 0.04, 0));
+  teacup.visible = false;
+  armR.add(teacup);
+
+  // 虫眼鏡（点検中 / auditing）
+  const magnifier = new THREE.Group();
+  magnifier.position.set(0.02, -0.31, 0.16);
+  magnifier.rotation.set(-0.55, 0.15, -0.2);
+  magnifier.add(mesh(THREE, new THREE.CylinderGeometry(0.016, 0.018, 0.14, 8), makeMaterial(THREE, '#8a5a3b'), 0, -0.08, 0));
+  magnifier.add(mesh(THREE, new THREE.TorusGeometry(0.075, 0.015, 8, 20), makeMaterial(THREE, '#c89b4b'), 0, 0.05, 0));
+  const lens = new THREE.Mesh(
+    new THREE.CircleGeometry(0.068, 18),
+    new THREE.MeshBasicMaterial({ color: 0xd8f2fb, transparent: true, opacity: 0.55, side: THREE.DoubleSide }),
+  );
+  lens.position.set(0, 0.05, 0);
+  magnifier.add(lens);
+  magnifier.visible = false;
+  armR.add(magnifier);
+
+  // 開いた本（調べ物中 / researching）
+  const book = new THREE.Group();
+  book.position.set(0, 0.46, 0.30);
+  book.rotation.x = -0.45;
+  const coverMat = makeMaterial(THREE, accentHex || '#6a9fe8');
+  const pageMat = makeMaterial(THREE, '#fffdf5');
+  for (const side of [-1, 1]) {
+    const leaf = new THREE.Group();
+    leaf.rotation.y = side * -0.28;
+    leaf.add(mesh(THREE, new THREE.BoxGeometry(0.16, 0.21, 0.02), coverMat, side * 0.08, 0, -0.01));
+    leaf.add(mesh(THREE, new THREE.BoxGeometry(0.145, 0.19, 0.022), pageMat, side * 0.075, 0, 0.005));
+    book.add(leaf);
+  }
+  book.visible = false;
+  body.add(book);
+
+  return { envelope, teacup, magnifier, book };
 }
 
 // パラメータからちびキャラを組み立てる。partsにアニメーション用の参照を入れる。
@@ -457,8 +511,10 @@ export function buildCharacter(THREE, rawParams) {
     }
   }
 
+  const props = buildModeProps(THREE, armR, body, p.hairColor);
+
   root.scale.set(p.roundness, p.height, p.roundness);
-  root.userData.parts = { body, head, armL, armR, eyes };
+  root.userData.parts = { body, head, armL, armR, eyes, props };
   root.userData.params = p;
   return root;
 }
