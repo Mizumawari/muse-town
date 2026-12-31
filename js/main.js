@@ -46,6 +46,8 @@ const skyUniforms = {
   uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.3) },
   uSunColor: { value: new THREE.Color(0xfff3c4) },
   uNight: { value: 0 },
+  uQuality: { value: 1 }, // 1=high, 0=light（lightは雲のfbmを省略）
+  uTime, // 共有uniform（雲の流れ・星の瞬き）
 };
 const sky = new THREE.Mesh(
   new THREE.SphereGeometry(55, 32, 20),
@@ -63,15 +65,48 @@ const sky = new THREE.Mesh(
       varying vec3 vDir;
       uniform vec3 uTop; uniform vec3 uBottom;
       uniform vec3 uSunDir; uniform vec3 uSunColor; uniform float uNight;
+      uniform float uQuality; uniform float uTime;
       float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 45.164))) * 43758.5453); }
+      float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p); vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x),
+                   mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      // fbm（最大4オクターブ）
+      float fbm(vec2 p) {
+        float a = 0.5, v = 0.0;
+        for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + 17.0; a *= 0.5; }
+        return v;
+      }
       void main() {
         float h = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
         vec3 col = mix(uBottom, uTop, pow(h, 0.75));
         float d = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
         col += uSunColor * (pow(d, 220.0) * 1.2 + pow(d, 8.0) * 0.35); // 本体＋グロー
         vec3 cell = floor(vDir * 90.0);
-        float star = step(0.998, hash(cell)) * uNight * smoothstep(0.05, 0.4, vDir.y);
+        float hs = hash(cell);
+        // ゆっくりした瞬き（周期およそ6〜12秒、幅は控えめ。星ごとに位相をずらす）
+        float hp = hash(cell + 17.0); // 位相・周期は星判定と別のハッシュでばらす
+        float tw = 0.8 + 0.2 * sin(uTime * (0.5 + hp * 0.6) + hp * 400.0);
+        float star = step(0.998, hs) * uNight * smoothstep(0.05, 0.4, vDir.y) * tw;
         col += vec3(star);
+        // 柔らかい雲（lightでは計算しない）
+        if (uQuality > 0.5 && vDir.y > 0.0 && uNight < 0.98) { // 深夜は雲を計算しない
+          vec2 cuv = vDir.xz / (vDir.y + 0.25) * 1.3 + vec2(uTime * 0.012, uTime * 0.004);
+          float n = fbm(cuv);
+          float cover = smoothstep(0.48, 0.78, n);
+          float lowBand = 1.0 - smoothstep(0.08, 0.65, vDir.y); // 地平寄せ、上空は薄く
+          float cloud = cover * mix(0.15, 1.0, lowBand) * smoothstep(0.0, 0.08, vDir.y);
+          float dusk = 1.0 - smoothstep(0.1, 0.5, uSunDir.y); // 夕方ほど太陽色
+          vec3 ccol = mix(vec3(1.0), uSunColor * 1.05, clamp(dusk * 0.7, 0.0, 1.0));
+          ccol *= 0.85 + 0.15 * smoothstep(0.4, 0.8, n); // 淡い陰影
+          col = mix(col, ccol, cloud * 0.8 * (1.0 - uNight * 0.95));
+        }
+        // 地平のもや（uBottomへ寄せる）
+        float haze = 1.0 - smoothstep(0.0, 0.22, abs(vDir.y));
+        col = mix(col, uBottom, haze * 0.6);
         gl_FragColor = vec4(col, 1.0);
       }`,
   }),
@@ -1461,6 +1496,7 @@ abstractToggle.addEventListener('change', () => room.setAbstractMode(abstractTog
 $('#select-quality').addEventListener('change', (e) => {
   quality = e.target.value;
   const light = quality === 'light';
+  skyUniforms.uQuality.value = light ? 0 : 1;
   particles.visible = !light;
   if (renderer) {
     renderer.shadowMap.enabled = !light;
