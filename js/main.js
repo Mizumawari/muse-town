@@ -912,6 +912,7 @@ function deliverLetter(letter) {
   pumpDeliveryQueue();
 }
 
+const replyTimers = new Set();
 function finishDelivery(actor) {
   if (!actor.delivering) return;
   const { letter, recipient } = actor.delivering;
@@ -925,7 +926,8 @@ function finishDelivery(actor) {
 
   // 宛先が住人なら、少し読んでから短いお返事を手紙箱へ返す（往復の可視化）
   if (recipient.kind === 'resident') {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      replyTimers.delete(timer);
       const reply = room.addResidentReply(recipient.id, letter);
       if (reply) {
         say(recipient, 'お返事、手紙箱に置いたよ✉️', 4);
@@ -933,6 +935,7 @@ function finishDelivery(actor) {
         syncGardenAndDesk();
       }
     }, 1800);
+    replyTimers.add(timer);
   }
   pumpDeliveryQueue();
 }
@@ -2130,6 +2133,8 @@ $('#crab-button').addEventListener('click', () => {
 // 作例リセット（3D上の来訪者・配達状態・住人位置もきれいに戻す）
 bindTwoStepConfirm($('#reset-all'), 'もう一度押すと作例に戻します', () => {
   deliveryQueue.length = 0;
+  for (const t of replyTimers) clearTimeout(t);
+  replyTimers.clear();
   awaiInspectLock = null;
   for (const a of [...actors]) {
     if (a.kind === 'guest') removeActor(a);
